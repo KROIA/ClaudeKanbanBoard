@@ -30,6 +30,7 @@ ROOT = ITEMS = None  # the board of the CLI / MCP server (--dir)
 PORT = 8740  # one server for all boards (the Minecraft tracker uses 8765+)
 OPEN_LIST = Path.home() / ".claude-kanban.json"  # this machine: open tabs (restored on start) + board names
 REPO_URL = "https://github.com/KROIA/ClaudeKanbanBoard"  # named in every board, for machines without kanban.py
+VERSION = "1.0.0"  # this tool's version (shown on the page); bump it with each change you push
 SCHEMA = 3  # tracker.json "schema": layout of the board folder; older boards are upgraded on open, never downgraded
 PLUGIN_API = 1  # Kanban.version / api.version for plugins; raised only when existing members change
 MAX_FILE = 50 << 20  # per attachment
@@ -1059,7 +1060,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/boards":
                 self.server.page_seen = time.time()
                 return self.send(200, {"app": "kanban", "pid": os.getpid(), "focus": FOCUS, "plugin_api": PLUGIN_API,
-                                       "boards": [{**info(r), "archive": archive_counts(r)} for r in list(BOARDS.values())]})
+                                       "version": VERSION, "boards": [{**info(r), "archive": archive_counts(r)} for r in list(BOARDS.values())]})
             if path == "/api/items":
                 return self.send(200, load(self.board(query)))
             if path == "/api/archive":
@@ -1971,7 +1972,7 @@ button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(
 .chip{border-radius:12px;color:#fff;border:0;opacity:.3;font-weight:600}.chip.on{opacity:1}
 #q{font:inherit;padding:3px 8px;border:1px solid var(--bd);border-radius:4px;background:var(--card);color:var(--fg);width:200px}
 #bar{display:flex;gap:4px;align-items:center;flex-wrap:wrap}#warn{color:var(--crit);margin-left:auto}
-#upd{background:#00875a;color:#fff;border-radius:4px;padding:1px 4px 1px 8px;margin-left:6px;font-weight:600;cursor:help}#upd button{margin-left:6px}
+#upd{background:#00875a;color:#fff;border-radius:4px;padding:1px 4px 1px 8px;margin-left:6px;font-weight:600;cursor:help}#upd button{margin-left:6px}#ver{margin-left:6px;font-size:11px;opacity:.6}
 main{flex:1;display:flex;gap:8px;padding:8px;overflow-x:auto;min-height:0}
 .col{flex:1 0 210px;max-width:330px;background:var(--col);border-radius:8px;display:flex;flex-direction:column;min-height:0}
 .col.over{outline:2px dashed var(--sel)}
@@ -2023,7 +2024,7 @@ pre{background:var(--col);padding:8px;border-radius:4px;overflow:auto}code{backg
 .card.dim{opacity:.55}.card.over{box-shadow:0 -3px 0 var(--sel)}.tasks.over{box-shadow:inset 0 -3px 0 var(--sel)}
 </style></head><body>
 <nav id="tabs"><span id="tl" style="display:contents"></span><button id="add" title="Open a project folder as a new tab">+</button>
-<span id="srv"><button id="restart" title="Restart the board server (reloads kanban.py)">Restart</button><button id="stop" title="Stop the board server">Stop</button><span id="upd" hidden></span></span></nav>
+<span id="srv"><button id="restart" title="Restart the board server (reloads kanban.py)">Restart</button><button id="stop" title="Stop the board server">Stop</button><span id="upd" hidden></span><span id="ver" title="Claude Kanban Board version"></span></span></nav>
 <header><span class="ptabs"><button class="ptab" data-view="ms" title="Plan the milestones and the order of their tasks">Milestones</button><button class="ptab" data-view="board" title="The active milestone and the unplanned items">Board</button><button class="ptab" data-view="manual" title="Review items of type manual (checks only you can do), per project, grouped by setup">Manual tests</button><button class="ptab" data-view="arch" title="Finished milestones and their items">Archive</button><span id="plugtabs" style="display:contents"></span></span><button id="new">+ New</button><span id="chips"></span><input id="q" type="search" placeholder="Search"><span id="legend"><span class="sw ty-bug">bug</span><span class="sw ty-issue">issue</span><span class="sw ty-task">task</span><span class="sw ty-feature">feature</span><span class="sw ty-research">research</span><span class="sw ty-design">design</span><span class="sw ty-manual">manual</span>
 <span class="pri critical">critical</span><span class="pri high">high</span><span class="pri medium">medium</span><span class="pri low">low</span></span><span id="bar"></span><span id="qn" class="qb" title="items with an open question to the agents" hidden></span><span id="warn"></span></header>
 <main id="board"></main><aside id="panel"></aside>
@@ -2248,7 +2249,7 @@ function tabs(){$('#tl').innerHTML=boards.map(b=>`<span class="tab${B&&b.id===B.
 async function pollBoards(force){
   try{const j=await(await fetch('/api/boards',{cache:'no-store'})).json();
     if(serverPid&&j.pid!==serverPid)return location.reload();  // restarted: load the new page
-    serverPid=j.pid;boards=j.boards;
+    serverPid=j.pid;boards=j.boards;$('#ver').textContent='v'+j.version;
     let want=B&&boards.find(b=>b.id===B.id);
     if(j.focus[0]!==focusSeq){if(focusSeq>=0||!want)want=boards.find(b=>b.id===j.focus[1])||want;focusSeq=j.focus[0]}  // opened from Kanban.bat
     if(!want){let saved='';try{saved=localStorage.getItem('kanban.board')}catch(e){}want=boards.find(b=>b.id===saved)||boards[0]||null}
