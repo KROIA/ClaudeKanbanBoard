@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kanban": {
+      "command": "python",
+      "args": ["kanban.py", "--dir", ".tracker", "mcp", "--as", "claude"]
+    }
+  }
+}

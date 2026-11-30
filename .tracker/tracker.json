@@ -1,0 +1,15 @@
+{
+  "name": "Claude Kanban Board",
+  "prefixes": [
+    "CKB"
+  ],
+  "current": "v1.0",
+  "milestones": [
+    "v1.0",
+    "Later"
+  ],
+  "versions": {
+    "v1.0": "1.0.0"
+  },
+  "schema": 2
+}
