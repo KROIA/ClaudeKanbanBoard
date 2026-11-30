@@ -943,6 +943,34 @@ def plugin_call(root, name, method, path, query, body):
     return PLUGINS[f][1].handle(PluginAPI(root, name), method, path, query, body)
 
 
+# ---------------------------------------------------------------- self-update (this repo, git)
+
+UPDATE = {"t": 0.0, "res": None}
+
+
+def git(*args, timeout=60):
+    """git in this kanban.py's folder; never prompts (no console window, no credential prompt)."""
+    r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), *args], capture_output=True, text=True,
+                       timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode:
+        raise ValueError((r.stderr or r.stdout).strip() or f"git {args[0]} failed")
+    return r.stdout.strip()
+
+
+def update_check(force=False):
+    """Commits of the upstream branch this checkout doesn't have yet (git fetch at most every 10 minutes)."""
+    if force or time.time() - UPDATE["t"] > 600:
+        try:
+            git("fetch", "--quiet")
+            log = git("log", "--format=%h %s", "HEAD..@{u}").splitlines()
+            res = {"behind": len(log), "log": log[:15]}
+        except (OSError, ValueError, subprocess.SubprocessError) as e:  # no git, no upstream, offline
+            res = {"behind": 0, "error": str(e)[:300]}
+        UPDATE.update(t=time.time(), res=res)
+    return UPDATE["res"]
+
+
 # ---------------------------------------------------------------- web server
 
 BOARDS = {}  # id -> root, insertion order = tab order
@@ -1059,6 +1087,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read_bytes(), ctype_of(f.name))
             if path.startswith("/api/plugin/"):
                 return self.plugin(path, query, None)
+            if path == "/api/update":
+                return self.send(200, update_check("force" in query))
         except Exception as e:
             return self.send(400, {"error": str(e) or "bad request"})
         self.send(404, {"error": "not found"})
@@ -1084,14 +1114,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad JSON"})
             return self.plugin(path, query, body)
         if path not in ("/api/move", "/api/delete", "/api/create", "/api/edit", "/api/open", "/api/close",
-                        "/api/stop", "/api/restart", "/api/milestones", "/api/order", "/api/detach", "/api/unarchive"):
+                        "/api/stop", "/api/restart", "/api/milestones", "/api/order", "/api/detach", "/api/unarchive", "/api/update"):
             return self.send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length", 0))
             req = json.loads(self.rfile.read(min(n, 1 << 20)))
-            if path in ("/api/stop", "/api/restart"):
-                self.server.restart = path == "/api/restart"
-                self.send(200, {"ok": True})
+            if path == "/api/update":  # pull the update, then restart like /api/restart
+                out = git("pull", "--ff-only", timeout=120)
+                UPDATE["t"] = 0.0
+            if path in ("/api/stop", "/api/restart", "/api/update"):
+                self.server.restart = path != "/api/stop"
+                self.send(200, {"ok": True, **({"output": out} if path == "/api/update" else {})})
                 return threading.Thread(target=self.server.shutdown).start()  # not from this thread: it would wait on itself
             if path == "/api/open":
                 d = req.get("dir")
@@ -1938,6 +1971,7 @@ button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(
 .chip{border-radius:12px;color:#fff;border:0;opacity:.3;font-weight:600}.chip.on{opacity:1}
 #q{font:inherit;padding:3px 8px;border:1px solid var(--bd);border-radius:4px;background:var(--card);color:var(--fg);width:200px}
 #bar{display:flex;gap:4px;align-items:center;flex-wrap:wrap}#warn{color:var(--crit);margin-left:auto}
+#upd{background:#00875a;color:#fff;border-radius:4px;padding:1px 4px 1px 8px;margin-left:6px;font-weight:600;cursor:help}#upd button{margin-left:6px}
 main{flex:1;display:flex;gap:8px;padding:8px;overflow-x:auto;min-height:0}
 .col{flex:1 0 210px;max-width:330px;background:var(--col);border-radius:8px;display:flex;flex-direction:column;min-height:0}
 .col.over{outline:2px dashed var(--sel)}
@@ -1989,7 +2023,7 @@ pre{background:var(--col);padding:8px;border-radius:4px;overflow:auto}code{backg
 .card.dim{opacity:.55}.card.over{box-shadow:0 -3px 0 var(--sel)}.tasks.over{box-shadow:inset 0 -3px 0 var(--sel)}
 </style></head><body>
 <nav id="tabs"><span id="tl" style="display:contents"></span><button id="add" title="Open a project folder as a new tab">+</button>
-<span id="srv"><button id="restart" title="Restart the board server (reloads kanban.py)">Restart</button><button id="stop" title="Stop the board server">Stop</button></span></nav>
+<span id="srv"><button id="restart" title="Restart the board server (reloads kanban.py)">Restart</button><button id="stop" title="Stop the board server">Stop</button><span id="upd" hidden></span></span></nav>
 <header><span class="ptabs"><button class="ptab" data-view="ms" title="Plan the milestones and the order of their tasks">Milestones</button><button class="ptab" data-view="board" title="The active milestone and the unplanned items">Board</button><button class="ptab" data-view="manual" title="Review items of type manual (checks only you can do), per project, grouped by setup">Manual tests</button><button class="ptab" data-view="arch" title="Finished milestones and their items">Archive</button><span id="plugtabs" style="display:contents"></span></span><button id="new">+ New</button><span id="chips"></span><input id="q" type="search" placeholder="Search"><span id="legend"><span class="sw ty-bug">bug</span><span class="sw ty-issue">issue</span><span class="sw ty-task">task</span><span class="sw ty-feature">feature</span><span class="sw ty-research">research</span><span class="sw ty-design">design</span><span class="sw ty-manual">manual</span>
 <span class="pri critical">critical</span><span class="pri high">high</span><span class="pri medium">medium</span><span class="pri low">low</span></span><span id="bar"></span><span id="qn" class="qb" title="items with an open question to the agents" hidden></span><span id="warn"></span></header>
 <main id="board"></main><aside id="panel"></aside>
@@ -2200,7 +2234,7 @@ async function poll(force){if(!B)return render();const id=B.id;
     $('#warn').textContent=j.warnings.length?j.warnings.length+' file warning(s)':'';$('#warn').title=j.warnings.join('\n');
     if(force===true||t!==last||Date.now()-lastDraw>60000){last=t;items=j.items;render()}}
   catch(e){$('#warn').textContent='server unreachable';$('#warn').title=''}}
-function setBoard(b){B=b;PROJ=b?b.projects:[];MULTI=PROJ.length>1;projOn=new Set(PROJ);
+function setBoard(b){if(B)saveQ();$('#q').value=b?qOf(b.id):'';B=b;PROJ=b?b.projects:[];MULTI=PROJ.length>1;projOn=new Set(PROJ);
   items=[];last='';sel.clear();openId=null;anchor=null;panelKey='';
   try{localStorage.setItem('kanban.board',b?b.id:'')}catch(e){}
   document.title=b?b.name+' · Kanban':'Kanban';
@@ -2234,7 +2268,17 @@ $('#stop').onclick=async()=>{if(!confirm('Stop the board server? Start it again 
 $('#restart').onclick=async()=>{await post('/api/restart',{});$('#warn').textContent='restarting ...'};
 $('#chips').onclick=e=>{const b=e.target.closest('[data-p]');if(!b)return;const p=b.dataset.p;
   projOn.has(p)?projOn.delete(p):projOn.add(p);b.classList.toggle('on');render()};
-$('#q').oninput=render;
+// search: one per board, remembered in this browser
+function qOf(id){try{return localStorage.getItem('kanban.q.'+id)||''}catch(e){return ''}}
+function saveQ(){try{localStorage.setItem('kanban.q.'+B.id,$('#q').value)}catch(e){}}
+$('#q').oninput=()=>{if(B)saveQ();render()};
+// update banner: new commits in this tool's git repo -> pull + restart
+async function checkUpdate(force){try{const j=await(await fetch('/api/update'+(force?'?force':''),{cache:'no-store'})).json(),u=$('#upd');
+  u.hidden=!j.behind;if(j.behind){u.innerHTML=`Update available (${j.behind} commit${j.behind>1?'s':''})<button id="updb">Update &amp; restart</button>`;u.title=j.log.join('\n')}}catch(e){}}
+$('#upd').onclick=async e=>{if(e.target.id!=='updb')return;
+  if(!confirm('Download the update (git pull) and restart the board server?'))return;e.target.disabled=true;
+  if(await post('/api/update',{})){$('#upd').hidden=true;$('#warn').textContent='updated, restarting ...'}else e.target.disabled=false};
+checkUpdate();setInterval(checkUpdate,15*60000);
 // type / priority filter: click one in the legend to hide / show it (remembered in this browser)
 const loadSet=k=>{try{return new Set(JSON.parse(localStorage.getItem(k)||'[]'))}catch(e){return new Set()}};
 const typeOff=loadSet('kanban.typesOff'),priOff=loadSet('kanban.prisOff');
