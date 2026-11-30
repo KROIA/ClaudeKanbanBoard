@@ -4,6 +4,10 @@ A kanban board for projects you build with Claude. You watch and steer it in the
 read and update it through an MCP server (or a CLI). One Python file, standard library only (Python 3.9+),
 nothing to install: clone the repo and run it.
 
+![The board: two projects (SB, WF) on one board, items by status](docs/board.png)
+
+![Milestones: the active milestone's tasks in order, the next one below](docs/milestones.png)
+
 ## What the board can do
 
 - **Columns / workflow:** Inbox → To process (`queued`) → Working → Testing → Waiting → Review → Done /
