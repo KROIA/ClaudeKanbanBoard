@@ -1,115 +1,118 @@
 # Claude Kanban Board
 
-A kanban board for any project you build with Claude: one Python file, standard library only (Python 3.9+),
-nothing to install.
+A kanban board for projects you build with Claude. You watch and steer it in the browser; Claude agents
+read and update it through an MCP server (or a CLI). One Python file, standard library only (Python 3.9+),
+nothing to install: clone the repo and run it.
 
-- **The board is plain files.** A board folder holds:
-  - `tracker.json`: name, id prefixes, colors, milestones, file schema
-  - `README.md`: the rules for agents
-  - `items/<ID>.md`: one file per item
-  - `files/<ID>/`: attachments
-  - `archive/<milestone>.zip`: finished milestones
-  - `plugins/<name>/`: custom tabs
-  - `trash/`
-- **One browser tab, one sub-tab per board.** One server (http://127.0.0.1:8740) shows every open board as a
-  tab. Starting `Kanban.bat` again never starts a second server: it adds the tab to the running one. Open tabs
-  and board names are remembered per machine in `~/.claude-kanban.json`.
-- **Stop / Restart** at the top right. Restart also loads a changed `kanban.py`, and the page reloads itself.
-- **An MCP server** for Claude Code: `list_items`, `get_item`, `add_item`, `update_item`, `add_log`,
-  `attach_file`, `list_milestones`, `release_steps`, `activate_milestone`, `open_board`, plus the workflow
-  rules as server instructions.
+## What the board can do
 
-## Install and update (git)
+- **Columns / workflow:** Inbox → To process (`queued`) → Working → Testing → Waiting → Review → Done /
+  Rejected. Agents log what they find into the Inbox; you approve items by moving them to *To process*, and
+  only those get worked on. Agents can't set `queued` / `rejected` unless they quote your request.
+- **Item panel:** comment, **Ask agent** (agents answer in the log), **Confirm fixed** / **Still broken**,
+  edit, attach files (drop them onto the panel, images show as thumbnails), remove (goes to `trash/`).
+- **Types:** bug, issue, task, feature, research, design, manual. Priorities: critical, high, medium, low.
+  Click a type or priority in the legend to hide / show it.
+- **Milestones** (tab *Milestones*): the active one on top, the next one below it. Per milestone: add
+  tasks, order them by dragging (top = done first), drag them between status columns or onto another
+  milestone, set the version it ends with, queue its **Release** task, **Activate** the next milestone.
+- **Release steps:** how a project changes its version (`{version}` = placeholder). Claude records them when
+  you tell it how releases work, and fills them into each release task.
+- **Archive:** activating a milestone archives the old one as `archive/<milestone>.zip` (items +
+  attachments). Archived items can be viewed, restored to the board or moved to another milestone.
+- **Manual tests** tab: items of type `manual` (checks only you can do), grouped by setup.
+- **Several projects per board:** each project has its own id prefix (`BS-12`, `MU-3`) and color; filter by
+  project with the colored chips. Boards have names, so an agent can be told "use board Mods".
+- **Plugins:** custom tabs per board (e.g. a "Ports" overview), see [Plugins](#plugins-custom-tabs).
+- **One server, one browser tab:** http://127.0.0.1:8740 shows every open board as a sub-tab. Starting it
+  again never starts a second server; it only adds the tab. **Stop** / **Restart** at the top right
+  (Restart also loads a changed `kanban.py`).
+
+## Files
+
+A board is a folder:
+
+| Path | Content |
+|---|---|
+| `tracker.json` | name, id prefixes, colors, milestones, versions, release steps, file `schema` |
+| `README.md` | the rules for agents (generated) |
+| `items/<ID>.md` | one item: frontmatter, description, `## Log` |
+| `files/<ID>/` | attachments |
+| `archive/<milestone>.zip` | finished milestones |
+| `plugins/<name>/` | custom tabs |
+| `trash/` | removed items and attachments |
+
+The board folder is either `<project>/.tracker/` (a board for one project) or any shared folder (a board for
+several projects). Per machine, `~/.claude-kanban.json` remembers the open tabs and the board names.
+
+`tracker.json` has a `"schema"` number. A newer `kanban.py` upgrades older boards automatically when it
+opens them (forward only); a board written by a newer `kanban.py` is refused with "update it (git pull)".
+
+## Install and update
 
 ```bat
 git clone <this repo> E:\Tools\ClaudeKanbanBoard
-E:\Tools\ClaudeKanbanBoard\Kanban.bat
+E:\Tools\ClaudeKanbanBoard\Kanban.bat                 :: open the board (last time's tabs)
+E:\Tools\ClaudeKanbanBoard\Kanban.bat <folder|name>   :: also open a project's / shared board
 ```
-To update: `git pull`, then **Restart** on the board. Boards live outside this repo (in the projects or in
-a shared folder), so pulling never touches them. Plugins live in the board folders too.
+Update: `git pull`, then **Restart** on the page. Boards and plugins live outside this repo.
 
-**File schema.** `tracker.json` has a `"schema"` number. When a newer `kanban.py` changes the folder layout,
-it upgrades a board the first time it opens it. Upgrades only go forward. A board saved by a newer
-`kanban.py` is refused with "update it (git pull)".
+## Setting up a board (instructions for Claude)
 
-## Boards: one project or several
+When the user asks you to use this kanban board for a project, do the following. `KANBAN` is the absolute
+path of the `kanban.py` next to this README (use forward slashes). Run the commands from the project's root
+folder; ask the user only what you can't decide yourself.
 
-**One project (default).** The board is `<project>/.tracker/`. It's created when you first open the
-project (`Kanban.bat <project folder>`, or **+** in the tab bar). It takes the folder name as its name and the
-initials as its id prefix (`ClaudeKanbanBoard` → `CKB-1`).
+1. **Decide which board.**
+   - *The user names a board* ("use board Mods"): run `python KANBAN --board "Mods" list --project all`.
+     If it says "no board named ...", ask the user for the board's folder and register it with
+     `python KANBAN --dir "<folder>" init` (an existing board is not changed, only registered).
+   - *The user wants a new shared board* (several projects, files outside the projects): ask for the folder
+     and name, then `python KANBAN --dir "<shared folder>" init --name "<Name>" --prefix <PREFIX>`.
+   - *Otherwise* the project gets its own board in `.tracker/`:
+     `python KANBAN --dir .tracker init --name "<Project name>" --prefix <PREFIX>`.
+2. **Pick the id prefix** for this project: 2-4 capital letters from its name (`ShopBackend` → `SB`),
+   unique on the board (`list --project all` and `tracker.json` show the existing ones). Use the user's
+   choice if they gave one, also for the color (`#rrggbb`).
+3. **Join the board** (adds the prefix and color, writes this project's `.mcp.json` server `kanban` and a
+   line in `CLAUDE.md`):
+   - shared board: `python KANBAN --board "<Name>" join <PREFIX> --color "#rrggbb"`
+   - own board: `python KANBAN --dir .tracker join <PREFIX> --color "#rrggbb"`
+4. **Show it:** `python KANBAN --board "<Name>" open` (or `--dir .tracker open`): starts the server in the
+   background if needed and opens the browser.
+5. **Tell the user** to restart Claude Code in this project so the MCP server `kanban` loads. From then on
+   the board's rules arrive as MCP server instructions; they are also in the board folder's `README.md`.
+   Commit `.mcp.json` and `CLAUDE.md` if the user wants that; a `.tracker/` board can be committed with
+   the project or added to `.gitignore`, as the user prefers.
 
-**Shared board (several projects).** Put the board in a shared folder, outside any project:
+To check: `python KANBAN --board "<Name>" list` shows this project's open items (empty for a new board).
+
+## Using the board as an agent
+
+With the MCP server: `list_items`, `get_item`, `add_item`, `update_item`, `add_log`, `attach_file`,
+`list_milestones`, `release_steps`, `activate_milestone`, `open_board`. On a shared board you act as your
+project's prefix: `list_items` shows your items (`project: "all"` shows everyone's), `add_item` uses your
+prefix.
+
+Without MCP, the same through the CLI (`-h` per command):
 ```bash
-python kanban.py --dir D:\Boards\Mods init --name "Mods" --prefix MU
+python KANBAN --board "Mods" list [--status review waiting] [--questions] [--milestone all] [--project all]
+python KANBAN --board "Mods" add bug high "Login fails after reset" --as BS --body - <<'EOF'
+What happens, where (file:line), how to reproduce, what was ruled out.
+EOF
+python KANBAN --board "Mods" set BS-12 --status working --as BS
+python KANBAN --board "Mods" set BS-12 --status done --commit abc123 -m "tests green" --as BS
+python KANBAN --board "Mods" log BS-12 "ANSWER: only on Windows" --as BS
+python KANBAN --board "Mods" attach BS-12 build.log screenshot.png --as BS
+python KANBAN --board "Mods" show BS-12          # also archived items; lists attachments with paths
+python KANBAN --board "Mods" milestones
+python KANBAN --board "Mods" release-steps [--set -]
 ```
-An empty or new folder becomes the board itself, while an existing project folder gets a `.tracker/`. The
-name is registered on this machine, so agents and commands can say `--board "Mods"`. Then add each project,
-**from inside that project's folder** (or tell Claude in that project: *"use the kanban board Mods as
-project BS, color #2e7d32"*):
-```bash
-python E:/Tools/ClaudeKanbanBoard/kanban.py --board "Mods" join BS --color "#2e7d32"
-```
-`join` does the following:
-- adds the id prefix and color to the board
-- writes the project's `.mcp.json` (MCP server `kanban`, `--board "Mods" ... --as BS`)
-- adds a line to the project's `CLAUDE.md`
-
-Restart Claude Code in that project afterwards. Its agent then works as BS: `list_items` shows BS items
-(`project: "all"` shows everyone's), and new items get `BS-<n>`. On the board, each project has a colored
-chip to filter by, and an item can belong to several projects. To change a color, run `join` again
-(`--no-wire` only changes the board).
-
-On another machine, open the shared folder once (`Kanban.bat D:\Boards\Mods`, or `init` there) so it knows
-the name.
-
-## Pages and milestones
-
-Page tabs: **Milestones**, **Board**, **Manual tests**, **Archive**, then plugin tabs.
-
-**Milestones.** The list on the left shows the milestones with their target version and progress. The
-**active** one is on top, and the **next** one follows. **Unplanned** at the bottom holds the items without a
-milestone. Click a milestone to open its editor:
-- **Add tasks:** type, priority, title, Enter.
-- **Columns:** Inbox and To process are open; the other status columns are folded.
-- **Order tasks:** drag them within a column; the top one is served first.
-- **Change status:** drag a task to another column.
-- **Move tasks:** drag them onto another milestone on the left.
-- **Buttons:** Activate, Rename, Version, Release, ▲▼, Remove (its items become unplanned).
-
-**Release steps** records how Claude changes the project's version (`{version}` = placeholder). Claude also
-writes them when you tell it how releases work (`release_steps`).
-
-**Board** shows the active milestone and the unplanned items. Click a type or priority in the legend to hide
-or show it.
-
-**Activate** (on the next milestone):
-- The active milestone is archived with its finished items, the finished unplanned ones included.
-- Its open items move to the new milestone.
-- The new milestone's inbox items go to *To process*.
-
-Claude activates only when you ask. **Release** queues the task "Release 1.2.0 (milestone …)" with the steps.
-
-**Archive.** An archived milestone is stored as `archive/<milestone>.zip`, with its items and their
-attachments. Select cards there to **Restore to board** or **Move to** another milestone, or use **Restore
-milestone** to bring the whole milestone back. Archived items are read-only, but `get_item` / `show` still
-finds them, and their ids are never reused.
-
-**Attachments.** In an item's panel, use **+ attach** or drop files onto the panel: logs, screenshots, any
-file up to 50 MB. Images show as thumbnails. **×** moves a file to `trash/`. Agents use `attach_file` (CLI:
-`attach ID FILE...`), and `get_item` lists the files with their paths.
-
-Types: bug, issue, task, feature, research, design, manual.
-
-## Connect Claude Code (MCP)
-
-In a project with its own board, run `python kanban.py --dir .tracker join <PREFIX>` (it writes `.mcp.json`
-and the `CLAUDE.md` line), or by hand:
-```bash
-claude mcp add kanban -s project -- python E:/Tools/ClaudeKanbanBoard/kanban.py --dir .tracker mcp --as claude
-```
-`open_board` (CLI: `open`) starts the server in the background if it isn't running and shows the board. Without
-MCP, agents use the CLI: `python kanban.py --dir .tracker|--board NAME list|show|add|set|log|attach ...`
-(`-h` per command).
+(`--dir .tracker` instead of `--board` for a project's own board.) The rules in short: work only queued
+items of the active milestone (and unplanned ones) in the listed order; move the status as you go; log new
+findings to the Inbox instead of fixing them on the side; answer `QUESTION:` log lines with `ANSWER:`;
+activate milestones and set `queued` / `rejected` only on the user's request. The full rules are in each
+board's `README.md`.
 
 ## Plugins (custom tabs)
 
@@ -130,7 +133,7 @@ Kanban.tab({
     const j = await k.api('branches') // GET /api/plugin/<name>/branches -> server.py
     el.innerHTML = j.rows.map(r => `<div>${k.esc(r.branch)}: ${k.esc(r.state)}</div>`).join('')
   },
-  update(k) {}                        // optional: the board's items changed (every few seconds at most)
+  update(k) {}                        // optional: called when the board re-renders (items changed)
 })
 ```
 `k` gives the tab:
@@ -138,8 +141,8 @@ Kanban.tab({
 - `k.items`: all items, each `{file, fields, body, files}`
 - `k.api(path)`: GET to the plugin's server.py; `k.api(path, body)`: POST JSON. Both return the JSON answer
   and throw on an error.
-- `k.post('/api/move', {ids, status})`: the board's own API. Also available: `/api/create`, `/api/edit`,
-  `/api/order`, `/api/milestones`.
+- `k.post('/api/move', {ids, status})`: the board's own API. Also: `/api/create`, `/api/edit`, `/api/order`,
+  `/api/milestones`.
 - `k.card(item)`: a card; clicking it opens the item panel
 - `k.open(id)`: opens an item's panel
 - `k.refresh()`: reloads the items
@@ -159,22 +162,11 @@ def handle(api, method, path, query, body):   # method 'GET'/'POST', path after 
 - `api.update(id, status=None, comment="", **fields)`, `api.log(id, text)`
 - `api.data()` / `api.save(obj)`: the plugin's own `data.json`
 
-Edits to `server.py` take effect on the next call. Edits to `tab.js` take effect when the page reloads.
+Edits to `server.py` take effect on the next call; edits to `tab.js` when the page reloads. The API version
+(`Kanban.version`, `api.version`) only goes up when existing members change; new members can appear without
+it. When a plugin breaks after an update, Claude updates it. Plugins run with the user's rights, like
+`kanban.py` itself: only use plugins you or Claude wrote.
 
-Compatibility: the API version (`Kanban.version`, `api.version`) only goes up when existing members change.
-New members can appear without a version change. When a plugin breaks after an update, ask Claude to update
-it.
+## Self-check
 
-Plugins run with your user rights, like `kanban.py` itself. Only use plugins you or Claude wrote.
-
-## Workflow
-
-The columns are Inbox → To process (`queued`) → Working → Testing → Waiting → Review → Done / Rejected.
-- Agents log what they find to the Inbox.
-- You approve items by moving them to *To process*, and only those get worked on.
-- Agents can't set `queued` or `rejected` unless they quote your request.
-- In the item panel you can comment, **Ask agent** (the agents answer in the log), use **Confirm fixed** /
-  **Still broken**, edit, attach files, or remove the item.
-- Items of type `manual` are listed under **Manual tests**, grouped by setup.
-
-`python kanban.py --selftest` runs the self-check.
+`python kanban.py --selftest`
