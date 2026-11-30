@@ -55,7 +55,10 @@ git clone <this repo> E:\Tools\ClaudeKanbanBoard
 E:\Tools\ClaudeKanbanBoard\Kanban.bat                 :: open the board (last time's tabs)
 E:\Tools\ClaudeKanbanBoard\Kanban.bat <folder|name>   :: also open a project's / shared board
 ```
-Update: `git pull`, then **Restart** on the page. Boards and plugins live outside this repo.
+Update: the page checks this repo's remote (`git fetch`, at most every 10 minutes) and shows **Update
+available** at the top right when there are new commits (hover: what changed). **Update & restart** runs
+`git pull --ff-only` and restarts the server. By hand: `git pull`, then **Restart**. Boards and plugins live
+outside this repo.
 
 ## Setting up a board (instructions for Claude)
 
