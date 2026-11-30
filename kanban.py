@@ -29,7 +29,8 @@ LOCK = threading.Lock()  # ponytail: one lock for all moves of all boards; one u
 ROOT = ITEMS = None  # the board of the CLI / MCP server (--dir)
 PORT = 8740  # one server for all boards (the Minecraft tracker uses 8765+)
 OPEN_LIST = Path.home() / ".claude-kanban.json"  # this machine: open tabs (restored on start) + board names
-SCHEMA = 2  # tracker.json "schema": layout of the board folder; older boards are upgraded on open, never downgraded
+REPO_URL = "https://github.com/KROIA/ClaudeKanbanBoard"  # named in every board, for machines without kanban.py
+SCHEMA = 3  # tracker.json "schema": layout of the board folder; older boards are upgraded on open, never downgraded
 PLUGIN_API = 1  # Kanban.version / api.version for plugins; raised only when existing members change
 MAX_FILE = 50 << 20  # per attachment
 
@@ -129,9 +130,10 @@ def upgrade(root):
     v = cfg.get("schema", 1)
     if not isinstance(v, int) or v > SCHEMA:
         raise ValueError(f"{root} has file schema {v}; this kanban.py knows up to {SCHEMA}: update it (git pull)")
-    if v < 2:  # archived milestones become zips (items + attachments); the generated README gets the new rules
+    if v < 2:  # archived milestones become zips (items + attachments)
         for m in cfg.get("archived") or []:
             archive_items(root, m, [i["file"] for i in load(root / "items")["items"] if i["fields"].get("milestone") == m])
+    if v < 3:  # the generated README gets the current rules and names the tool's repository
         readme = root / "README.md"
         if readme.is_file() and readme.read_text(encoding="utf-8", errors="replace").startswith("# Project tracker"):
             readme.unlink()
@@ -139,7 +141,7 @@ def upgrade(root):
     if v < SCHEMA:
         with LOCK:
             cfg = read_json(root / "tracker.json") or {}
-            cfg["schema"] = SCHEMA
+            cfg.update(schema=SCHEMA, tool=REPO_URL)
             write_json(root / "tracker.json", cfg)
 
 
@@ -176,7 +178,7 @@ def wire_project(proj, root, prefix):
     text = cm.read_text(encoding="utf-8") if cm.exists() else ""
     if "kanban board" not in text.lower():
         cm.write_text(text + ("\n" if text and not text.endswith("\n") else "") + f"Tasks live on the kanban board "
-                      f"\"{b['name']}\" as project {prefix} (MCP server `kanban`); follow "
+                      f"\"{b['name']}\" as project {prefix} (MCP server `kanban`, tool: {REPO_URL}); follow "
                       f"{Path(b['root'], 'README.md').as_posix()}.\n", encoding="utf-8")
     return path
 
@@ -193,12 +195,12 @@ def init(root, name=None, prefixes=None):
         if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,9}", p) for p in ps):
             raise ValueError("prefixes: letters and digits, starting with a letter, max 10")
         (root / "items").mkdir(parents=True, exist_ok=True)
-        cfg.write_text(json.dumps({"schema": SCHEMA, "name": name, "prefixes": ps}, indent=2) + "\n", encoding="utf-8")
+        cfg.write_text(json.dumps({"schema": SCHEMA, "tool": REPO_URL, "name": name, "prefixes": ps}, indent=2) + "\n", encoding="utf-8")
     (root / "items").mkdir(parents=True, exist_ok=True)
     readme, b = root / "README.md", info(root)
     if not readme.exists():
         readme.write_text(AGENT_README.format(
-            rules=RULES, cli=Path(__file__).resolve().as_posix(), name=b["name"], root=root.as_posix(),
+            rules=RULES, cli=Path(__file__).resolve().as_posix(), name=b["name"], repo=REPO_URL, root=root.as_posix(),
             sel="--dir .tracker" if root.name == ".tracker" else f'--board "{b["name"]}"',
             readme=Path(__file__).with_name("README.md").as_posix()), encoding="utf-8", newline="\n")
     return b
@@ -244,6 +246,13 @@ Statuses: inbox (found, not approved) -> queued (user approved, agents may work 
 
 AGENT_README = """\
 # Project tracker
+
+Managed with **Claude Kanban Board**: {repo}
+
+If `kanban.py` is not on this machine (the path in the commands below doesn't exist), tell the user: this
+project's tasks are tracked with Claude Kanban Board, installed with `git clone {repo}` (no other setup,
+Python 3.9+); then the board opens with `Kanban.bat <this folder>`, and `join` (see the tool's README)
+connects Claude. Until then you can read the items (`items/<ID>.md`), but don't change them by hand.
 
 Kanban board "{name}" ({root}). The user watches it in the browser; agents use the MCP tools
 (`list_items`, `get_item`, `add_item`, `update_item`, `add_log`, `attach_file`, `list_milestones`,
@@ -1804,6 +1813,7 @@ def board_selftest():
             b = init(root, "Mods", "MU")
             register(b)
             assert read_json(root / "tracker.json")["schema"] == SCHEMA and '--board "Mods"' in (root / "README.md").read_text()
+            assert read_json(root / "tracker.json")["tool"] == REPO_URL and f"git clone {REPO_URL}" in (root / "README.md").read_text()
             assert find_board(" mods ") == root.resolve() and fails(find_board, "nope")
             set_project(root, "BS", "#2e7d32")
             assert (info(root)["projects"], info(root)["colors"]) == (["MU", "BS"], {"BS": "#2e7d32"})
@@ -1814,7 +1824,7 @@ def board_selftest():
             wire_project(proj, root, "BS")
             m = read_json(proj / ".mcp.json")["mcpServers"]
             assert "other" in m and m["kanban"]["args"][1:] == ["--board", "Mods", "mcp", "--as", "BS"], m
-            assert 'board "Mods" as project BS' in (proj / "CLAUDE.md").read_text()
+            assert 'board "Mods" as project BS' in (proj / "CLAUDE.md").read_text() and REPO_URL in (proj / "CLAUDE.md").read_text()
             # attachments
             items = root / "items"
             i1 = create("BS", "bug", "high", "Crash", items=items)
@@ -1850,6 +1860,7 @@ def board_selftest():
             create("OL", "task", "low", "Old", items=old / "items", milestone="a")
             upgrade(old)
             assert read_json(old / "tracker.json")["schema"] == SCHEMA and [x["file"] for x in archived(old, "a")] == ["OL-1"]
+            assert read_json(old / "tracker.json")["tool"] == REPO_URL and f"git clone {REPO_URL}" in (old / "README.md").read_text()
             assert "old rules" not in (old / "README.md").read_text() and not list((old / "items").glob("*.md"))
             (old / "tracker.json").write_text('{"schema": 99}')
             assert fails(upgrade, old)

@@ -34,8 +34,8 @@ A board is a folder:
 
 | Path | Content |
 |---|---|
-| `tracker.json` | name, id prefixes, colors, milestones, versions, release steps, file `schema` |
-| `README.md` | the rules for agents (generated) |
+| `tracker.json` | name, id prefixes, colors, milestones, versions, release steps, file `schema`, `tool` (this repo's URL) |
+| `README.md` | the rules for agents (generated); starts with this repo's URL, so an agent on a machine without the tool can tell the user where to get it |
 | `items/<ID>.md` | one item: frontmatter, description, `## Log` |
 | `files/<ID>/` | attachments |
 | `archive/<milestone>.zip` | finished milestones |
