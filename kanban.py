@@ -2073,10 +2073,10 @@ ${p?`<span class="pri ${p}">${p}</span>`:''}${it.open_question?'<span class="qb"
 <div class="t">${esc(f.title)}</div>${view==='ms'||view==='arch'?`<div class="stt">${esc(COLS.find(c=>c[0]===colOf(it))[1])}</div>`:''}${f.waiting_on?`<div class="wait">waiting on: ${esc(f.waiting_on)}</div>`:''}</div>`}
 let view='board';try{view=localStorage.getItem('kanban.view')||'board'}catch(e){}if(!['board','ms','manual','arch'].includes(view)&&!view.startsWith('p:'))view='ms';
 function setView(v){view=v;if(v==='arch')arch.ms=null;try{localStorage.setItem('kanban.view',view)}catch(e){}sel.clear();openId=null;render()}
-// ---- milestones: the active one (B.current) is on top and on the board, with the unplanned items; the next planned one follows
+// ---- milestones: the active one (B.current) is on top and alone on the board; the next planned one follows
 const OPEN=it=>!['done','rejected'].includes(it.fields.status);
 const msOf=it=>{const m=it.fields.milestone||'';return B.milestones.includes(m)||B.archived.includes(m)?m:''};
-const onBoard=it=>{const m=msOf(it);return !m||m===B.current};
+const onBoard=it=>msOf(it)===(B.current||'');  // unplanned items only show while no milestone is active
 const RANK=it=>/^\d+$/.test(it.fields.rank||'')?+it.fields.rank:1e9;
 const grp=it=>msOf(it)&&msOf(it)===B.current?0:1;
 const byPlan=(a,b)=>RANK(a)-RANK(b)||(PRI[a.fields.priority]??9)-(PRI[b.fields.priority]??9)||when(a)-when(b);
@@ -2096,7 +2096,7 @@ function msPage(){const s=msPick(),act=s&&s===B.current,next=B.milestones.find(m
   const head=s?`<div class="medh"><span class="mname">${esc(s)}</span>${v?` <span class="mst" title="version at the end of this milestone">→ ${esc(v)}</span>`:''} ${act?'<span class="mtag">active</span>':s===next?'<span class="mtag">next</span>':''}
 <div class="mact">${act?'':btn('activate','Activate','Archive the active milestone and bring this one onto the board')}${btn('rename','Rename')}${btn('version','Version','The version the project gets at the end of this milestone')}${v?btn('release','Release','Queue the release task (version change) for the agents'):''}${act?'':btn('left','▲','Earlier')+btn('right','▼','Later')}${btn('remove','Remove','Remove the milestone; its items become unplanned')}</div>
 <div class="mut">Drag tasks within a column to order them (top = first), to another column to change their status, or onto a milestone on the left to move them there.</div></div>`
-    :`<div class="medh"><span class="mname">Unplanned</span><div class="mut">Items without a milestone are always on the board. Drag them onto a milestone on the left to plan them.</div></div>`;
+    :`<div class="medh"><span class="mname">Unplanned</span><div class="mut">Items without a milestone are not on the board while a milestone is active. Drag them onto a milestone on the left to plan them.</div></div>`;
   const add=`<form class="addrow" id="af"><select name="type">${TYPES.map(t=>`<option${t==='task'?' selected':''}>${t}</option>`).join('')}</select><select name="priority">${Object.keys(PRI).map(p=>`<option${p==='medium'?' selected':''}>${p}</option>`).join('')}</select><input name="tt" placeholder="New task in ${s?esc(s):'unplanned'} (Enter)" maxlength="200"><button>Add</button></form>`;
   const cols=COLS.map(([st,n])=>{const mine=list.filter(it=>colOf(it)===st);
     return `<section class="col${msFolded.has(st)?' folded':''}" data-st="${st}"><h2 data-act="fold" title="Click to fold"><span>${n}</span><span>${mine.length}</span></h2><div class="list tasks">${mine.map(card).join('')}</div></section>`}).join('');
