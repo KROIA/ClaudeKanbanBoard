@@ -2325,7 +2325,7 @@ function openForm(it){const f=$('#nf');if(it||editId)f.reset();editId=it?it.file
     for(const k of EDIT_KEYS)if(k!=='description')editOrig[k]=x[k]||'';
     for(const k of EDIT_KEYS)f.elements[k].value=editOrig[k];
     f.querySelectorAll('[name=project]').forEach(c=>c.checked=editOrig.project.includes(c.value))}
-  else f.elements.milestone.value=view==='ms'?msPick():''
+  else f.elements.milestone.value=view==='ms'?msPick():B.current||''
   $('#nd').showModal()}
 $('#new').onclick=()=>openForm(null);
 document.querySelector('.ptabs').onclick=e=>{const b=e.target.closest('[data-view]');if(b)setView(b.dataset.view)};
