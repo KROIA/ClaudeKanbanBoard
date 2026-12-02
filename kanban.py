@@ -30,7 +30,7 @@ ROOT = ITEMS = None  # the board of the CLI / MCP server (--dir)
 PORT = 8740  # one server for all boards (the Minecraft tracker uses 8765+)
 OPEN_LIST = Path.home() / ".claude-kanban.json"  # this machine: open tabs (restored on start) + board names
 REPO_URL = "https://github.com/KROIA/ClaudeKanbanBoard"  # named in every board, for machines without kanban.py
-VERSION = "1.0.0"  # this tool's version (shown on the page); bump it with each change you push
+VERSION = "1.1.0"  # this tool's version (shown on the page); bump it with each change you push
 SCHEMA = 3  # tracker.json "schema": layout of the board folder; older boards are upgraded on open, never downgraded
 PLUGIN_API = 1  # Kanban.version / api.version for plugins; raised only when existing members change
 MAX_FILE = 50 << 20  # per attachment
