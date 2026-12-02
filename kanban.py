@@ -243,6 +243,10 @@ Statuses: inbox (found, not approved) -> queued (user approved, agents may work 
    item's files with their paths. Finished milestones are archived as zips; get_item still finds their items.
 11. Custom tabs (e.g. a project-specific overview) are plugins in the board folder's plugins/<name>/; build or
    update one when the user asks (how: the Plugins section of the kanban README named in the board README).
+12. Descriptions and log lines are Markdown. Write steps as a `- [ ]` checklist and tick them off (`- [x]`,
+   update_item body) as you finish them; the user's clicks log `checked "..."`. Item ids (XX-12) become links,
+   `![](name)` shows an attachment of the item, ```lang code blocks get highlighting, and
+   `[text]{color:red; background:yellow; size:large; bold}` colors text (use it sparingly).
 """
 
 AGENT_README = """\
@@ -507,8 +511,9 @@ def move(ids, status=None, items=None, action="move", comment="", author="user",
 EDITABLE = ("title", "type", "project", "priority", "status", "setup", "milestone", "description")
 
 
-def edit(id_, values, items=None):
-    """Board edit dialog: values = the fields the user changed. One log line naming them."""
+def edit(id_, values, items=None, note=""):
+    """Board edit dialog: values = the fields the user changed. One log line naming them (or note, e.g. which
+    checkbox a click changed)."""
     items = items or ITEMS
     if id_ not in {p.stem for p in items.glob("*.md")}:
         raise ValueError("unknown id")
@@ -521,8 +526,8 @@ def edit(id_, values, items=None):
     named = [k for k in changed if k != "status"]
     if not changed:
         return {"moved": [], "errors": {}}
-    return move([id_], status, items, "move" if status else "edit", "changed " + ", ".join(named) if named else "",
-                fields={**{k: new[k] for k in named if k != "description"},
+    return move([id_], status, items, "move" if status else "edit",
+                " ".join(str(note).split())[:200] or ("changed " + ", ".join(named) if named else ""), fields={**{k: new[k] for k in named if k != "description"},
                         **({"rank": ""} if "milestone" in named else {})},  # to the end of the other milestone
                 body=new["description"] if "description" in named else None)
 
@@ -1158,7 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
                         isinstance(x, str) or k == "project" and isinstance(x, list) and all(isinstance(p, str) for p in x)
                         for k, x in v.items()):
                     raise ValueError("expected {id:str, values:{field:str, project:[str]}}")
-                return self.send(200, edit(req["id"], v, items))
+                return self.send(200, edit(req["id"], v, items, str(req.get("note") or "")))
             if path == "/api/create":
                 title, desc, setup, proj = req.get("title"), req.get("description", ""), req.get("setup", ""), req.get("project")
                 ms = req.get("milestone", "")
@@ -1688,9 +1693,35 @@ def selftest():
         assert (f["title"], f["project"], f["status"]) == ("New # title", "BS, SM", "review") and "## Notes\r\nx" in body
         assert "user: moved to review: changed title, project, priority, description" in body
         assert edit("BS-2", {"description": "New text\n\n## Manual test\nsteps\n"}, d)["moved"] == []
+        edit("BS-2", {"description": "- [x] Run it"}, d, 'checked "Run it"\n')
+        assert 'user: updated: checked "Run it"\r\n' in parse(d / "BS-2.md")[1]
     cli_selftest()
     board_selftest()
+    md_selftest()
     print("selftest ok")
+
+
+def md_selftest():
+    """The page's markdown renderer (links, refused schemes, checkbox numbering); skipped without node."""
+    if not shutil.which("node"):
+        return print("md selftest skipped: no node")
+    a = PAGE.index("// ---- markdown of descriptions")
+    js = re.search(r"^const esc=.*$", PAGE, re.M)[0] + PAGE[a:PAGE.index("async function toggleTask")] + r"""
+const assert=require('assert'),f=n=>'/f/'+encodeURIComponent(n);
+let h=md('see https://a.com/x?a=1&b=2. [d](https://d.io) [x](javascript:alert(1)) ![p](a b.png) <b>',{file:f});
+assert(h.includes('<a href="https://a.com/x?a=1&amp;b=2" target="_blank" rel="noopener">https://a.com/x?a=1&amp;b=2</a>.'),h);
+assert(h.includes('href="https://d.io"')&&!h.includes('href="javascript')&&h.includes('<img src="/f/a%20b.png"')&&h.includes('&lt;b&gt;'),h);
+h=md('| a | b |\n|---|--:|\n| 1 | 2 |\n- one\n  - two');assert(h.includes('<td style="text-align:right">2</td>')&&h.includes('<li>one<ul><li>two</li></ul></li></ul>'),h);
+const d='- [ ] a\n```\n- [ ] code\n```\n- [x] b';h=md(d+'\n## Log\n- [ ] l',{tasks:true});
+assert(h.includes('data-task="1" checked')&&!h.includes('data-task="2"')&&h.includes('disabled'),h);
+assert.deepStrictEqual(taskLines(d)[1],[0,4]);
+h=md('# A & B\nsee CKB-1, XX-2 and `CKB-1`\n```\nx\n```\n## Log\n- l',{ids:i=>i==='CKB-1',open:k=>k!=='Log'});
+assert(h.includes('<details class="sec" data-sec="A &amp; B" open>')&&h.includes('<details class="sec" data-sec="Log"><summary>')&&h.endsWith('</details>'),h);
+assert(h.includes('<a href="#" data-open="CKB-1"')&&h.includes('XX-2')&&!h.includes('data-open="XX-2"')&&h.includes('<code>CKB-1</code>')&&h.includes('<button class="cp"'),h);
+h=md('[red **b**]{color:red; size:large; bold} [x]{color:red;x:1} [y]{color:url(a)}\n```Python\nx=1\n```');
+assert(h.includes('<span style="color:red;font-size:large;font-weight:bold">red <b>b</b></span>')&&h.includes('[x]{color:red;x:1}')&&h.includes('[y]{color:url(a)}')&&h.includes('<code class="language-python">'),h);"""
+    r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
 
 
 def cli_selftest():
@@ -2005,6 +2036,11 @@ dialog input:not([type]),dialog textarea{width:100%}.pj{white-space:nowrap;margi
 #panel{position:fixed;top:0;right:0;bottom:0;width:min(540px,100vw);background:var(--card);border-left:1px solid var(--bd);box-shadow:-4px 0 16px rgba(0,0,0,.25);overflow:auto;padding:14px 18px;display:none}
 #panel.open{display:block}#panel h3{margin:0 0 8px}
 .f td{padding:1px 10px 1px 0;vertical-align:top}.f td:first-child{color:var(--mut)}
+.md img{max-width:100%;border-radius:4px}.md hr{border:0;border-top:1px solid var(--bd)}.md blockquote{margin:6px 0;padding:2px 10px;border-left:3px solid var(--bd);opacity:.85}
+.mt{border-collapse:collapse;margin:6px 0}.mt th,.mt td{border:1px solid var(--bd);padding:2px 6px}li.task{list-style:none;margin-left:-1.3em}li.task input{margin:0 4px 0 0;vertical-align:-2px}.prog.all{color:#2e7d32}.dl{margin:6px 0 2px}
+.tb{display:flex;flex-wrap:wrap;gap:3px;align-items:center;margin:2px 0;font-size:12px}.tb button{min-width:26px}.cg{display:inline-flex;align-items:center}.tb input[type=color]{width:22px;height:22px;padding:0;border:0;background:none;cursor:pointer}
+.md pre code.hljs{background:none;padding:0}
+.md summary{cursor:pointer}.md summary>*{display:inline}.md pre{position:relative}.cp{position:absolute;top:4px;right:4px;font-size:11px;opacity:.6}.cp:hover{opacity:1}#addtask input{width:100%;box-sizing:border-box;margin-top:4px}
 pre{background:var(--col);padding:8px;border-radius:4px;overflow:auto}code{background:var(--col);padding:0 3px;border-radius:3px}pre code{padding:0}
 #tabs{display:flex;gap:2px;align-items:flex-end;padding:6px 12px 0;background:var(--col);border-bottom:1px solid var(--bd);overflow-x:auto}
 .tab{display:flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--bd);border-bottom:0;border-radius:6px 6px 0 0;background:var(--bg);color:var(--mut);cursor:pointer;white-space:nowrap}
@@ -2022,7 +2058,10 @@ pre{background:var(--col);padding:8px;border-radius:4px;overflow:auto}code{backg
 .medh .mact{padding:6px 0 4px;align-items:center}.addrow{display:flex;gap:4px;padding:0 10px 8px;max-width:910px}
 .addrow input,.addrow select,#mto{font:inherit;padding:2px 6px;border:1px solid var(--bd);border-radius:4px;background:var(--card);color:var(--fg)}.addrow input{flex:1}
 .card.dim{opacity:.55}.card.over{box-shadow:0 -3px 0 var(--sel)}.tasks.over{box-shadow:inset 0 -3px 0 var(--sel)}
-</style></head><body>
+</style>
+<link rel="stylesheet" media="(prefers-color-scheme: light)" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" integrity="sha384-eFTL69TLRZTkNfYZOLM+G04821K1qZao/4QLJbet1pP4tcF+fdXq/9CdqAbWRl/L" crossorigin="anonymous">
+<link rel="stylesheet" media="(prefers-color-scheme: dark)" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" integrity="sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH" crossorigin="anonymous">
+</head><body>
 <nav id="tabs"><span id="tl" style="display:contents"></span><button id="add" title="Open a project folder as a new tab">+</button>
 <span id="srv"><button id="restart" title="Restart the board server (reloads kanban.py)">Restart</button><button id="stop" title="Stop the board server">Stop</button><span id="upd" hidden></span><span id="ver" title="Claude Kanban Board version"></span></span></nav>
 <header><span class="ptabs"><button class="ptab" data-view="ms" title="Plan the milestones and the order of their tasks">Milestones</button><button class="ptab" data-view="board" title="The active milestone and the unplanned items">Board</button><button class="ptab" data-view="manual" title="Review items of type manual (checks only you can do), per project, grouped by setup">Manual tests</button><button class="ptab" data-view="arch" title="Finished milestones and their items">Archive</button><span id="plugtabs" style="display:contents"></span></span><button id="new">+ New</button><span id="chips"></span><input id="q" type="search" placeholder="Search"><span id="legend"><span class="sw ty-bug">bug</span><span class="sw ty-issue">issue</span><span class="sw ty-task">task</span><span class="sw ty-feature">feature</span><span class="sw ty-research">research</span><span class="sw ty-design">design</span><span class="sw ty-manual">manual</span>
@@ -2036,7 +2075,7 @@ pre{background:var(--col);padding:8px;border-radius:4px;overflow:auto}code{backg
 <label>Milestone <select name="milestone"></select></label>
 <label>Priority <select name="priority"><option>critical<option>high<option selected>medium<option>low</select></label>
 <label>Title <input name="title" required maxlength="200"></label>
-<label>Description <textarea name="description" rows="10"></textarea></label>
+<div class="dl">Description</div><div class="tb"></div><textarea name="description" rows="10"></textarea>
 <label class="nw"><input type="checkbox" name="queue"> queue for agents now</label>
 <button type="submit" id="nsub">Create</button> <button type="button" id="ncancel">Cancel</button></form></dialog>
 <dialog id="rd"><form id="rf"><h3 style="margin-top:0">Release steps</h3>
@@ -2056,6 +2095,8 @@ const descOf=it=>it.body.split(/^## log[ \t]*\r?$/im)[0].replace(/\r/g,'').trim(
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const hue=p=>[...p].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7)%360;
 const pcol=p=>B&&B.colors&&B.colors[p]||`hsl(${hue(p)} 55% 40%)`;  // tracker.json colors, else from the name
+function prog(it){const [ls,at]=taskLines(descOf(it));if(!at.length)return '';const n=at.filter(i=>!/\[ \]/.test(ls[i].match(TASK)[0])).length;
+  return `<span class="prog${n===at.length?' all':''}" title="checklist: ${n} of ${at.length} checked">☑${n}/${at.length}</span>`}
 const badge=p=>`<span class="b" style="background:${pcol(p)}">${esc(p)}</span>`;
 function when(it){const u=it.fields.updated,d=/^\d{4}-\d\d-\d\d \d\d:\d\d/.test(u||'')?new Date(u.replace(' ','T')):null;return d&&!isNaN(d)?d:new Date(it.mtime*1000)}
 function ago(d){const m=(Date.now()-d)/60000;return m<1?'just now':m<60?Math.floor(m)+'m ago':m<1440?Math.floor(m/60)+'h ago':Math.floor(m/1440)+'d ago'}
@@ -2069,7 +2110,7 @@ function inCol(st){return items.filter(it=>colOf(it)===st&&visible(it)).sort((a,
 function card(it){const f=it.fields,p=PRI[f.priority]!==undefined?f.priority:'',ty=TYPES.includes(f.type)?' ty-'+f.type:'';
   return `<div class="card ${p}${ty}${sel.has(it.file)?' sel':''}${view!=='board'&&!OPEN(it)?' dim':''}" draggable="true" data-id="${esc(it.file)}">
 <div class="meta">${MULTI?projs(f).map(p=>badge(p)).join(''):''}<b>${esc(f.id||it.file)}</b><span class="ty">${esc(f.type)}</span>
-${p?`<span class="pri ${p}">${p}</span>`:''}${it.open_question?'<span class="qb" title="open question to the agents">?</span>':''}${(it.files||[]).length?`<span title="${esc(it.files.join('\n'))}">📎${it.files.length}</span>`:''}<span style="margin-left:auto" title="${esc(f.updated)}">${ago(when(it))}</span></div>
+${p?`<span class="pri ${p}">${p}</span>`:''}${it.open_question?'<span class="qb" title="open question to the agents">?</span>':''}${(it.files||[]).length?`<span title="${esc(it.files.join('\n'))}">📎${it.files.length}</span>`:''}${prog(it)}<span style="margin-left:auto" title="${esc(f.updated)}">${ago(when(it))}</span></div>
 <div class="t">${esc(f.title)}</div>${view==='ms'||view==='arch'?`<div class="stt">${esc(COLS.find(c=>c[0]===colOf(it))[1])}</div>`:''}${f.waiting_on?`<div class="wait">waiting on: ${esc(f.waiting_on)}</div>`:''}</div>`}
 let view='board';try{view=localStorage.getItem('kanban.view')||'board'}catch(e){}if(!['board','ms','manual','arch'].includes(view)&&!view.startsWith('p:'))view='ms';
 function setView(v){view=v;if(v==='arch')arch.ms=null;try{localStorage.setItem('kanban.view',view)}catch(e){}sel.clear();openId=null;render()}
@@ -2179,7 +2220,8 @@ function bar(){$('#bar').innerHTML=sel.size&&view!=='ms'?`<b>${sel.size} selecte
 const targets=()=>sel.size>1?[...sel]:openId?[openId]:[];
 const itemOf=id=>items.find(i=>i.file===id)||(view==='arch'?arch.items.find(i=>i.file===id):null);
 const IMG=/\.(png|jpe?g|gif|webp|bmp|svg)$/i;
-function filesHtml(it,ro){const u=n=>q(`/files/${encodeURIComponent(it.file)}/${encodeURIComponent(n)}`)+(ro?'&ms='+encodeURIComponent(arch.ms):'');
+const fileUrl=(it,ro)=>n=>q(`/files/${encodeURIComponent(it.file)}/${encodeURIComponent(n)}`)+(ro?'&ms='+encodeURIComponent(arch.ms):'');
+function filesHtml(it,ro){const u=fileUrl(it,ro);
   return `<div class="att"><b>Files</b> `+(it.files||[]).map(n=>`<span class="fi">${IMG.test(n)?`<a href="${u(n)}" target="_blank"><img src="${u(n)}" alt=""></a>`:''}<a href="${u(n)}" target="_blank">${esc(n)}</a>${ro?'':`<button data-detach="${esc(n)}" title="Remove (moves to the board's trash/ folder)">×</button>`}</span>`).join('')+
     (ro?(it.files||[]).length?'':'<span class="mut">none</span>':`<label class="up" title="or drop files onto this panel">+ attach<input type="file" id="upf" multiple hidden></label>`)+'</div>'}
 async function upload(files){const id=openId;if(!id||!items.some(i=>i.file===id))return;
@@ -2192,15 +2234,16 @@ function panel(){const p=$('#panel'),multi=sel.size>1,it=itemOf(openId),ro=view=
   if(!multi&&!it){panelKey='';p.classList.remove('open');return}
   const k=multi?'multi:'+[...sel]:JSON.stringify(it);if(k===panelKey)return;panelKey=k;
   const top=p.scrollTop,draft=$('#cm')?.value||'',focus=document.activeElement?.id==='cm',rv=!multi&&it.fields.status==='review'?' class="rv"':'';
-  const acts=ro?'<p class="mut">Archived (read-only): restore it to change it.</p>':`<textarea id="cm" rows="3" placeholder="Comment / question / what is still broken"></textarea><div class="acts">
+  const acts=ro?'<p class="mut">Archived (read-only): restore it to change it.</p>':`<div class="tb">${tbh()}</div><textarea id="cm" rows="3" placeholder="Comment / question / what is still broken"></textarea><div class="acts">
 <button data-a="comment">Add comment</button><button data-a="ask">Ask agent</button>
 <button data-a="confirm"${rv}>Confirm fixed</button><button data-a="broken"${rv}>Still broken</button>
 <button data-a="cancel">Cancel</button><button data-a="remove">Remove card</button></div>`;
   p.innerHTML=`<button id="x" style="float:right">close</button>`+(multi||ro?'':`<button id="ed" style="float:right;margin-right:4px" title="title, type, projects, priority, status, description">edit</button>`)+(multi?`<h3>${sel.size} selected</h3>${acts}`:
     `<h3>${esc(it.fields.id||it.file)}: ${esc(it.fields.title)}</h3>${acts}<table class="f">`+
     Object.entries(it.fields).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')+
-    `<tr><td>file changed</td><td>${new Date(it.mtime*1000).toLocaleString()}</td></tr></table>${filesHtml(it,ro)}${md(it.body)}`);
-  if($('#cm')){$('#cm').value=draft;if(focus)$('#cm').focus()}p.classList.add('open');p.scrollTop=top}
+    `<tr><td>file changed</td><td>${new Date(it.mtime*1000).toLocaleString()}</td></tr></table>${filesHtml(it,ro)}<div class="md">${md(it.body,{file:fileUrl(it,ro),tasks:!ro,ids:id=>items.some(i=>i.file===id),open:h=>secOpen.get(it.file+'\n'+h)??!(h.toLowerCase()==='log'&&(it.body.split(/^## log[ \t]*\r?$/im)[1]||'').split('\n- ').length>11)})}</div>`+
+    (ro?'':`<form id="addtask"><input name="t" placeholder="+ checklist item (Enter)" maxlength="300"></form>`));
+  if($('#cm')){$('#cm').value=draft;if(focus)$('#cm').focus()}p.classList.add('open');p.scrollTop=top;hl(p)}
 const q=u=>u+'?b='+encodeURIComponent(B.id);
 async function post(url,body){
   try{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),j=await r.json();
@@ -2212,19 +2255,98 @@ async function doAct(a){const ids=targets(),comment=$('#cm').value;if(!ids.lengt
   if(a==='remove'&&!confirm(`Remove ${ids.length} card(s)? The files move to the board's trash/ folder.`))return;
   if(await post(q(a==='remove'?'/api/delete':'/api/move'),{ids,action:a,comment})){$('#cm').value='';if(a==='remove'){openId=null;sel.clear()}}
   poll(true)}
-function inline(s){return s.split(/(`[^`]*`)/).map((x,i)=>i%2?`<code>${x.slice(1,-1)}</code>`:x.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')).join('')}
-function md(src){const out=[];let code=null,list=null,para=[];
-  const endPara=()=>{if(para.length)out.push('<p>'+inline(para.join(' '))+'</p>');para=[]};
-  const endList=()=>{if(list)out.push(`</${list}>`);list=null};
-  for(const ln of esc(src).split(/\r?\n/)){let m;
-    if(code){if(/^\s*```/.test(ln)){out.push('<pre><code>'+code.join('\n')+'</code></pre>');code=null}else code.push(ln);continue}
-    if(/^\s*```/.test(ln)){endPara();endList();code=[];continue}
-    if(m=ln.match(/^(#{1,6})\s+(.*)/)){endPara();endList();const n=Math.min(m[1].length+2,6);out.push(`<h${n}>${inline(m[2])}</h${n}>`);continue}
-    if(m=ln.match(/^\s*([-*]|\d+\.)\s+(.*)/)){endPara();const t=/\d/.test(m[1])?'ol':'ul';if(list!==t){endList();out.push(`<${t}>`);list=t}out.push('<li>'+inline(m[2])+'</li>');continue}
-    if(list&&/^\s+\S/.test(ln)){out[out.length-1]=out[out.length-1].replace(/<\/li>$/,'<br>'+inline(ln.trim())+'</li>');continue}
-    if(!ln.trim()){endPara();endList();continue}
-    endList();para.push(ln)}
-  if(code)out.push('<pre><code>'+code.join('\n')+'</code></pre>');endPara();endList();return out.join('')}
+// ---- markdown of descriptions and log lines (input is escaped first, so only the tags made here exist)
+const TASK=/^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\](?:\s|$))/;
+const unesc=s=>s.replace(/&(amp|lt|gt|quot|#39);/g,(_,e)=>({amp:'&',lt:'<',gt:'>',quot:'"','#39':"'"}[e]));
+// http(s)/mailto/#anchor as is, other schemes (javascript: ...) refused, the rest = an attachment name of the item
+function safeUrl(u,fu){if(/^(https?:|mailto:)/i.test(u)||u[0]==='#')return u;if(/^[a-z][\w+.-]*:/i.test(u)||u.startsWith('//'))return '';
+  return fu?esc(fu(unesc(u))):u}
+function inline(s,o={}){const keep=[],K=h=>`\x00${keep.push(h)-1}\x00`,fu=o.file;
+  s=s.replace(/`([^`]+)`/g,(_,c)=>K(`<code>${c}</code>`))
+    .replace(/!\[([^\]]*)\]\(\s*([^)\s][^)]*?)\s*\)/g,(m,a,u)=>(u=safeUrl(u,fu))?K(`<img src="${u}" alt="${a}">`):m)
+    .replace(/\[([^\]]+)\]\(\s*([^)\s][^)]*?)\s*\)/g,(m,t,u)=>(u=safeUrl(u,fu))?K(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`):m)
+    .replace(/\[([^\]]+)\]\{([^}]+)\}/g,(m,t,a)=>{const st=fmtStyle(a);return st?K(`<span style="${st}">`)+t+K('</span>'):m})
+    .replace(/https?:\/\/[^\s<\x00]+/g,u=>{const t=(u.match(/(?:&gt;|&quot;|&#39;|[.,;:!?)\]])+$/)||[''])[0];u=u.slice(0,u.length-t.length);
+      return K(`<a href="${u}" target="_blank" rel="noopener">${u}</a>`)+t})
+    .replace(/\b[A-Z][A-Za-z0-9]*-\d+\b/g,id=>o.ids?.(id)?K(`<a href="#" data-open="${id}" title="open ${id}">${id}</a>`):id)
+    .replace(/\*\*(.+?)\*\*|__(.+?)__/g,(_,a,b)=>`<b>${a??b}</b>`).replace(/~~(.+?)~~/g,'<s>$1</s>')
+    .replace(/(^|[^\w*])\*(?!\s)(.+?)\*(?!\w)/g,'$1<i>$2</i>').replace(/(^|\W)_(?!\s)(.+?)_(?!\w)/g,'$1<i>$2</i>');
+  while(/\x00\d+\x00/.test(s))s=s.replace(/\x00(\d+)\x00/g,(_,i)=>keep[i]);return s}
+// [text]{color:red; background:#ff0; size:large; bold; italic; underline}: only these, values checked
+function fmtStyle(a){const COL=/^(#[0-9a-f]{3,8}|[a-z]{3,20})$/i,SZ=/^(small|smaller|large|larger|x-large|xx-large|\d{1,2}(\.\d)?(px|em|%))$/,
+  F={bold:'font-weight:bold',italic:'font-style:italic',underline:'text-decoration:underline'},out=[];
+  for(const part of a.split(';').map(x=>x.trim()).filter(Boolean)){const [k,v='']=part.split(':').map(x=>x.trim());
+    if(F[k]&&!v)out.push(F[k]);else if((k==='color'||k==='background')&&COL.test(v))out.push(`${k}:${v}`);else if(k==='size'&&SZ.test(v))out.push(`font-size:${v}`);else return ''}
+  return out.join(';')}
+const cells=l=>l.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
+// o.file(name) = url of an attachment; o.tasks: checkboxes of the description can be clicked (data-task = their index);
+// o.ids(id): item id that exists (links to it); o.open(heading) false = that section starts folded
+function md(src,o={}){const out=[],L=esc(src).split(/\r?\n/),il=s=>inline(s,o);let code=null,lang='',para=[],quote=[],stack=[],task=0,live=!!o.tasks,sec=false;
+  const pre=c=>`<pre><button class="cp" title="copy to clipboard">copy</button><code${lang?` class="language-${lang}"`:''}>${c.join('\n')}</code></pre>`;
+  const endPara=()=>{if(para.length)out.push('<p>'+il(para.join(' '))+'</p>');para=[]};
+  const endQuote=()=>{if(quote.length)out.push('<blockquote>'+quote.map(il).join('<br>')+'</blockquote>');quote=[]};
+  const endList=(ind=-1)=>{while(stack.length&&stack.at(-1).ind>ind)out.push(`</li></${stack.pop().t}>`)};
+  const end=()=>{endPara();endQuote();endList()};
+  for(let i=0;i<L.length;i++){const ln=L[i];let m;
+    if(code){if(/^\s*```/.test(ln)){out.push(pre(code));code=null}else code.push(ln);continue}
+    if(m=ln.match(/^\s*```\s*([\w+#.-]*)/)){end();code=[];lang=m[1].toLowerCase();continue}
+    if(m=ln.match(/^(#{1,6})\s+(.*)/)){end();if(/^##\s+log\s*$/i.test(ln))live=false;const n=Math.min(m[1].length+2,6),k=m[2].trim();
+      out.push(`${sec?'</details>':''}<details class="sec" data-sec="${k}"${o.open?.(unesc(k))===false?'':' open'}><summary><h${n}>${il(m[2])}</h${n}></summary>`);sec=true;continue}
+    if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(ln)){end();out.push('<hr>');continue}
+    if(ln.includes('|')&&/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(L[i+1]||'')&&L[i+1].includes('-')){end();
+      const al=cells(L[++i]).map(c=>c.endsWith(':')?(c.startsWith(':')?'center':'right'):'left'),row=(l,t)=>'<tr>'+cells(l).map((c,j)=>`<${t} style="text-align:${al[j]||'left'}">${il(c)}</${t}>`).join('')+'</tr>';
+      let h='<table class="mt"><thead>'+row(ln,'th')+'</thead><tbody>';while(i+1<L.length&&L[i+1].includes('|')&&L[i+1].trim())h+=row(L[++i],'td');out.push(h+'</tbody></table>');continue}
+    if(m=ln.match(/^\s*&gt;\s?(.*)/)){endPara();endList();quote.push(m[1]);continue}
+    if(m=ln.match(/^(\s*)([-*+]|\d+\.)\s+(.*)/)){endPara();endQuote();const ind=m[1].length,t=/\d/.test(m[2])?'ol':'ul';endList(ind);const top=stack.at(-1);
+      if(top&&top.ind===ind&&top.t===t)out.push('</li>');else{if(top&&top.ind===ind)out.push(`</li></${stack.pop().t}>`);out.push(`<${t}>`);stack.push({ind,t})}
+      const c=m[3].match(/^\[([ xX])\](?:\s+|$)(.*)/);
+      out.push(c?`<li class="task"><input type="checkbox"${live?` data-task="${task++}"`:' disabled'}${c[1]===' '?'':' checked'}> ${il(c[2])}`:'<li>'+il(m[3]));continue}
+    if(stack.length&&/^\s+\S/.test(ln)){out.push('<br>'+il(ln.trim()));continue}
+    if(!ln.trim()){end();continue}
+    endQuote();endList();para.push(ln)}
+  if(code)out.push(pre(code));end();if(sec)out.push('</details>');return out.join('')}
+// the description's task lines (outside ``` blocks), in the order md() numbers its checkboxes
+function taskLines(text){const ls=text.split('\n'),at=[];let f=false;ls.forEach((l,i)=>{if(/^\s*```/.test(l))f=!f;else if(!f&&TASK.test(l))at.push(i)});return [ls,at]}
+const secOpen=new Map();  // item id + '\n' + heading -> section open, while the page is open
+async function addTask(id,text){const it=items.find(i=>i.file===id);if(!it||!text.trim())return;const [ls,at]=taskLines(descOf(it));
+  if(at.length){const l=at.at(-1),m=ls[l].match(/^(\s*(?:[-*+]|\d+\.)\s+)/);ls.splice(l+1,0,`${m[1]}[ ] ${text.trim()}`)}else ls.push(...(ls.join('').trim()?['']:[]),`- [ ] ${text.trim()}`);
+  if(await post(q('/api/edit'),{id,values:{description:ls.join('\n')}}))poll(true)}
+async function toggleTask(id,n,on){const it=items.find(i=>i.file===id);if(!it)return;const [ls,at]=taskLines(descOf(it));
+  if(at[n]!=null){const t=ls[at[n]].replace(TASK,'').trim();ls[at[n]]=ls[at[n]].replace(TASK,`$1${on?'x':' '}$2`);
+    await post(q('/api/edit'),{id,values:{description:ls.join('\n')},note:`${on?'checked':'unchecked'} "${t}"`})}poll(true)}
+// ---- highlight.js from cdnjs, loaded once when a panel shows code; offline the code stays plain
+let hlLoad=null;
+function hl(root){const cs=[...root.querySelectorAll('.md pre code:not(.hljs)')];if(!cs.length)return;
+  hlLoad=hlLoad||new Promise((ok,no)=>{const x=document.createElement('script');x.src='https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+    x.integrity='sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp';x.crossOrigin='anonymous';x.onload=ok;x.onerror=no;document.head.append(x)});
+  hlLoad.then(()=>cs.forEach(c=>{if(!c.isConnected)return;const l=(c.className.match(/language-(\S+)/)||[])[1];
+    if(l&&!hljs.getLanguage(l))c.classList.add('hljs');else hljs.highlightElement(c)}),()=>{})}
+// ---- formatting toolbar over the description editor and the comment box (wraps the selection)
+// color buttons apply the shown color to the selection; the swatch next to them picks another one (and applies it)
+const TBC={color:'#d32f2f',background:'#fff59d'},colBtn=f=>f==='color'?`color:${TBC.color};font-weight:bold;border-bottom:4px solid ${TBC.color}`:`background:${TBC.background};color:#000`;
+const tbh=()=>`<button type="button" data-w="**|**" title="bold"><b>B</b></button><button type="button" data-w="*|*" title="italic"><i>I</i></button><button type="button" data-w="~~|~~" title="strikethrough"><s>S</s></button><button type="button" data-w="code" title="code (block if several lines)">&lt;/&gt;</button><button type="button" data-w="[|](https://)" title="link">🔗</button><button type="button" data-w="task" title="checklist">☑</button>
+<select data-f="size" title="font size"><option value="">size</option><option>small</option><option>large</option><option>x-large</option><option>xx-large</option></select>
+<span class="cg"><button type="button" data-c="color" style="${colBtn('color')}" title="give the selected text this color">Text color</button><input type="color" data-f="color" value="${TBC.color}" title="choose the text color"></span>
+<span class="cg"><button type="button" data-c="background" style="${colBtn('background')}" title="give the selected text this background (highlight)">Background</button><input type="color" data-f="background" value="${TBC.background}" title="choose the background color"></span>`;
+function wrap(ta,a,b){const s=ta.selectionStart,e=ta.selectionEnd,t=ta.value.slice(s,e)||'text';ta.focus();
+  ta.setRangeText(a+t+b,s,e);ta.setSelectionRange(s+a.length,s+a.length+t.length);ta.dispatchEvent(new Event('input'))}
+function tbDo(x){const ta=x.closest('.tb')?.nextElementSibling;if(!ta||ta.tagName!=='TEXTAREA')return;const w=x.dataset.w;
+  if(x.dataset.c)return wrap(ta,'[',`]{${x.dataset.c}:${TBC[x.dataset.c]}}`);
+  if(x.dataset.f){if(!x.value)return;if(x.type==='color')setColor(x.dataset.f,x.value);
+    wrap(ta,'[',`]{${x.dataset.f}:${x.value}}`);if(x.tagName==='SELECT')x.value='';return}
+  if(w==='task'||w==='code'&&ta.value.slice(ta.selectionStart,ta.selectionEnd).includes('\n')){
+    const s=ta.value.lastIndexOf('\n',ta.selectionStart-1)+1,e=ta.selectionEnd,t=ta.value.slice(s,e);ta.focus();
+    ta.setRangeText(w==='task'?(t||'item').split('\n').map(l=>'- [ ] '+l).join('\n'):'```\n'+t+'\n```',s,e,'select');return}
+  const [a,b]=w==='code'?['`','`']:w.split('|');wrap(ta,a,b)}
+function setColor(f,v){TBC[f]=v;document.querySelectorAll(`.tb [data-c="${f}"]`).forEach(b=>b.style.cssText=colBtn(f));
+  document.querySelectorAll(`.tb input[data-f="${f}"]`).forEach(i=>i.value=v)}
+document.addEventListener('click',e=>{const b=e.target.closest('.tb button');if(b)tbDo(b)});
+document.addEventListener('input',e=>{const x=e.target;if(x.matches?.('.tb input[type=color]'))setColor(x.dataset.f,x.value)});
+document.addEventListener('change',e=>{if(e.target.closest('.tb')&&e.target.dataset.f)tbDo(e.target)});
+document.querySelectorAll('.tb').forEach(x=>x.innerHTML=tbh());
+// ---- item links push browser history: back / forward (also the mouse's side buttons) go between the items
+function show(id){if(id){sel=new Set([id]);anchor=id;openId=id}else{openId=null;sel.clear()}render()}
+window.addEventListener('popstate',e=>{if(e.state&&'open' in e.state)show(e.state.open)});
 async function moveTo(st){
   const ids=[...sel].filter(id=>{const it=items.find(i=>i.file===id);return it&&it.fields.status!==st});if(!ids.length)return;
   await post(q('/api/move'),{ids,status:st});poll(true)}
@@ -2290,11 +2412,16 @@ $('#legend').onclick=e=>{const x=e.target.closest('.sw,.pri');if(!x)return;const
   set.has(t)?set.delete(t):set.add(t);try{localStorage.setItem(key,JSON.stringify([...set]))}catch(e){}sel.clear();legend();render()};
 legend();
 $('#bar').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.to)moveTo(b.dataset.to);else{sel.clear();render()}};
-$('#panel').onclick=e=>{if(e.target.id==='x'){openId=null;if(sel.size>1)sel.clear();render()}
+$('#panel').addEventListener('toggle',e=>{const d=e.target;if(d.dataset?.sec!=null&&openId)secOpen.set(openId+'\n'+d.dataset.sec,d.open)},true);
+$('#panel').onsubmit=e=>{if(e.target.id!=='addtask')return;e.preventDefault();const t=e.target.elements.t;addTask(openId,t.value);t.value=''};
+$('#panel').onclick=e=>{const o=e.target.closest('[data-open]'),cp=e.target.closest('.cp');
+  if(o){e.preventDefault();history.replaceState({open:openId},'');history.pushState({open:o.dataset.open},'');show(o.dataset.open)}
+  else if(cp)navigator.clipboard.writeText(cp.nextElementSibling.textContent).then(()=>{cp.textContent='copied';setTimeout(()=>cp.textContent='copy',1200)},()=>alert('Copy failed'));
+  else if(e.target.id==='x'){openId=null;if(sel.size>1)sel.clear();render()}
   else if(e.target.id==='ed')openForm(items.find(i=>i.file===openId));else if(e.target.dataset.a)doAct(e.target.dataset.a);
   else if(e.target.dataset.detach&&confirm(`Remove ${e.target.dataset.detach}? It moves to the board's trash/ folder.`))
     post(q('/api/detach'),{id:openId,name:e.target.dataset.detach}).then(()=>poll(true))};
-$('#panel').onchange=e=>{if(e.target.id==='upf')upload([...e.target.files])};
+$('#panel').onchange=e=>{if(e.target.id==='upf')upload([...e.target.files]);else if(e.target.dataset.task)toggleTask(openId,+e.target.dataset.task,e.target.checked)};
 $('#panel').ondragover=e=>{if(e.dataTransfer.types.includes('Files')&&view!=='arch')e.preventDefault()};
 $('#panel').ondrop=e=>{if(!e.dataTransfer.files.length)return;e.preventDefault();upload([...e.dataTransfer.files])};
 // ---- plugins: <board>/plugins/<name>/tab.js calls Kanban.tab({title, render(el,k), update(k)}) (README: Plugins)
