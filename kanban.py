@@ -542,7 +542,7 @@ def ms_name(name):
 def milestones(root, action, name="", value="", author="user"):
     """Change the milestones in tracker.json. Order: the active one (current) on top, then the planned ones, the
     next first; finished ones are archived. Actions: add | remove (its items become unplanned) | left | right
-    (earlier / later) | rename (value = new name, the items move along) | version (value = the version the
+    (earlier / later) | before (value = the milestone to move it in front of, '' = to the end) | rename (value = new name, the items move along) | version (value = the version the
     project gets at its end) | steps (value = how to change the version, {version} = placeholder) | release
     (queues the release task, returns {"id"}) | activate (value = the user's words, if an agent asks) | restore
     (an archived one back into the plan)."""
@@ -604,12 +604,20 @@ def milestones(root, action, name="", value="", author="user"):
             versions.pop(name, None)
             if cur == name:
                 cur = ms[0] if ms else ""
-        elif action in ("left", "right"):
+        elif action in ("left", "right", "before"):
             if name == cur:
                 raise ValueError("the active milestone stays on top")
-            i = ms.index(name)
-            j = max(1 if cur else 0, min(len(ms) - 1, i + (1 if action == "right" else -1)))
-            ms[i], ms[j] = ms[j], ms[i]
+            if action == "before":
+                value = str(value or "")
+                if value and value not in ms:
+                    raise ValueError("unknown milestone")
+                if value != name:
+                    ms.remove(name)
+                    ms.insert(ms.index(value) if value else len(ms), name)
+            else:
+                i = ms.index(name)
+                j = max(1 if cur else 0, min(len(ms) - 1, i + (1 if action == "right" else -1)))
+                ms[i], ms[j] = ms[j], ms[i]
         else:
             raise ValueError(f"bad action {action!r}")
         if cur:
@@ -1773,6 +1781,9 @@ def cli_selftest():
         assert milestones(root, "add", "v1")["current"] == "v1" and milestones(root, "add", "v2")["current"] == "v1"
         milestones(root, "add", "v3")
         assert milestones(root, "left", "v3")["milestones"] == ["v1", "v3", "v2"]
+        assert milestones(root, "before", "v3", "")["milestones"] == ["v1", "v2", "v3"]
+        assert milestones(root, "before", "v3", "v1")["milestones"] == ["v1", "v3", "v2"]  # the active one stays on top
+        assert milestones(root, "before", "v3", "v2")["milestones"] == ["v1", "v3", "v2"]
         assert milestones(root, "remove", "v3")["milestones"] == ["v1", "v2"]
         assert run("set", "BS-1", "--milestone", "v1") == (0, "BS-1 ok") and parse(d / "BS-1.md")[0]["milestone"] == "v1"
         assert run("add", "task", "low", "Later", "--milestone", "v2") == (0, "SM-2")
@@ -2054,7 +2065,7 @@ pre{background:var(--col);padding:8px;border-radius:4px;overflow:auto}code{backg
 .mut{color:var(--mut)}.mnav{flex:0 0 260px;max-width:260px}.med{flex:1 1 auto;max-width:none;min-width:0}.mcols{flex:1;min-height:0;display:flex;gap:6px;overflow-x:auto;padding:0 6px 6px}.mcols .col{background:var(--bg)}
 .mi{background:var(--card);border-radius:6px;padding:6px 8px;margin-bottom:6px;cursor:pointer;border:2px solid transparent;box-shadow:0 1px 2px rgba(0,0,0,.15)}
 .mi.on{border-color:var(--sel)}.mi.over{outline:2px dashed var(--sel)}.mi .nm{font-weight:600}.mi .prog{margin:4px 0 0}
-.mtag{font-size:10px;text-transform:uppercase;font-weight:700;color:var(--sel)}.medh{padding:10px 10px 6px}.mname{font-size:16px;font-weight:700}
+.mtag{font-size:10px;text-transform:uppercase;font-weight:700;color:var(--sel)}.medh{padding:10px 10px 6px}.mname{font-size:16px;font-weight:700}.mfield{font:inherit;background:transparent;color:inherit;border:1px solid transparent;border-radius:4px;padding:1px 4px}.mfield:hover,.mfield:focus{border-color:var(--bd)}
 .medh .mact{padding:6px 0 4px;align-items:center}.addrow{display:flex;gap:4px;padding:0 10px 8px;max-width:910px}
 .addrow input,.addrow select,#mto{font:inherit;padding:2px 6px;border:1px solid var(--bd);border-radius:4px;background:var(--card);color:var(--fg)}.addrow input{flex:1}
 .card.dim{opacity:.55}.card.over{box-shadow:0 -3px 0 var(--sel)}.tasks.over{box-shadow:inset 0 -3px 0 var(--sel)}
@@ -2087,7 +2098,7 @@ Empty: Claude finds out from the code and records them after the first release.<
 const TYPES=['bug','issue','task','feature','research','design','manual'];
 const COLS=[['inbox','Inbox'],['queued','To process'],['working','Working'],['testing','Testing'],['waiting','Waiting'],['review','Review'],['done','Done'],['rejected','Rejected']];
 let B=null,PROJ=[],MULTI=false,focusSeq=-1;const PRI={critical:0,high:1,medium:2,low:3},DONE_DAYS=14;
-let items=[],last='',lastDraw=0,sel=new Set(),anchor=null,openId=null,panelKey='',dragging=false,doneAll=false;
+let items=[],last='',lastDraw=0,sel=new Set(),anchor=null,openId=null,panelKey='',dragging=false,msDrag=null,doneAll=false;
 let projOn=new Set();const folded=new Set(['rejected']);
 const $=s=>document.querySelector(s);
 const projs=f=>String(f.project||'').split(/[,\s]+/).filter(Boolean);  // 'BS, SM': first = id prefix
@@ -2127,15 +2138,15 @@ function setPick(kind,v){try{localStorage.setItem('kanban.'+kind+'.'+B.id,v)}cat
 const msPick=()=>pick('msel',[...B.milestones,''],B.current||B.milestones[0]||'');
 const arPick=()=>pick('asel',B.archived,B.archived[B.archived.length-1]||'');
 function mItem(m,tag,on){const all=items.filter(it=>msOf(it)===m&&it.fields.status!=='rejected'),open=all.filter(OPEN).length,done=all.length-open,v=B.versions[m];
-  return `<div class="mi${on?' on':''}" data-ms="${esc(m)}"><div><span class="nm">${m?esc(m):'Unplanned'}</span>${v?` <span class="mst" title="version at the end of this milestone">→ ${esc(v)}</span>`:''}${tag?` <span class="mtag">${tag}</span>`:''}</div>
+  return `<div class="mi${on?' on':''}" data-ms="${esc(m)}"${m&&m!==B.current?' draggable="true" title="Drag to reorder"':''}><div><span class="nm">${m?esc(m):'Unplanned'}</span>${v?` <span class="mst" title="version at the end of this milestone">→ ${esc(v)}</span>`:''}${tag?` <span class="mtag">${tag}</span>`:''}</div>
 <div class="meta">${open} open${m?` · ${done}/${all.length} done`:''}</div>${m?`<div class="prog"><i style="width:${all.length?Math.round(100*done/all.length):0}%"></i></div>`:''}</div>`}
 function msPage(){const s=msPick(),act=s&&s===B.current,next=B.milestones.find(m=>m!==B.current),list=items.filter(it=>msOf(it)===s&&visible(it)).sort(byPlan);
   const nav=`<section class="col mnav" data-m="nav"><h2><span>Milestones</span><span title="the active one on top, the next one follows">${B.milestones.length}</span></h2><div class="list">`+
     B.milestones.map(m=>mItem(m,m===B.current?'active':m===next?'next':'',m===s)).join('')+mItem('','',s==='')+
     `<button data-mact="add">+ Milestone</button> <button data-mact="steps" title="How Claude changes the version of this project">Release steps${B.release_steps?'':' (none yet)'}</button></div></section>`;
   const v=B.versions[s],btn=(a,t,tip)=>`<button data-mact="${a}"${tip?` title="${tip}"`:''}>${t}</button>`;
-  const head=s?`<div class="medh"><span class="mname">${esc(s)}</span>${v?` <span class="mst" title="version at the end of this milestone">→ ${esc(v)}</span>`:''} ${act?'<span class="mtag">active</span>':s===next?'<span class="mtag">next</span>':''}
-<div class="mact">${act?'':btn('activate','Activate','Archive the active milestone and bring this one onto the board')}${btn('rename','Rename')}${btn('version','Version','The version the project gets at the end of this milestone')}${v?btn('release','Release','Queue the release task (version change) for the agents'):''}${act?'':btn('left','▲','Earlier')+btn('right','▼','Later')}${btn('remove','Remove','Remove the milestone; its items become unplanned')}</div>
+  const head=s?`<div class="medh"><input class="mfield mname" id="mnm" value="${esc(s)}" title="Name (Enter or click away to save; its items move along)" size="${Math.max(8,s.length+1)}"> → <input class="mfield" id="mvr" value="${esc(v||'')}" placeholder="target version" title="The version the project gets at the end of this milestone (empty = none)" size="12"> ${act?'<span class="mtag">active</span>':s===next?'<span class="mtag">next</span>':''}
+<div class="mact">${act?'':btn('activate','Activate','Archive the active milestone and bring this one onto the board')}${v?btn('release','Release','Queue the release task (version change) for the agents'):''}${act?'':btn('left','▲','Earlier')+btn('right','▼','Later')}${btn('remove','Remove','Remove the milestone; its items become unplanned')}</div>
 <div class="mut">Drag tasks within a column to order them (top = first), to another column to change their status, or onto a milestone on the left to move them there.</div></div>`
     :`<div class="medh"><span class="mname">Unplanned</span><div class="mut">Items without a milestone are not on the board while a milestone is active. Drag them onto a milestone on the left to plan them.</div></div>`;
   const add=`<form class="addrow" id="af"><select name="type">${TYPES.map(t=>`<option${t==='task'?' selected':''}>${t}</option>`).join('')}</select><select name="priority">${Object.keys(PRI).map(p=>`<option${p==='medium'?' selected':''}>${p}</option>`).join('')}</select><input name="tt" placeholder="New task in ${s?esc(s):'unplanned'} (Enter)" maxlength="200"><button>Add</button></form>`;
@@ -2157,12 +2168,12 @@ function archPage(){const s=arPick();if(s&&arch.ms!==s)loadArch(s);
 <div class="mact"><button data-mact="restore" title="Back into the plan, at the end">Restore milestone</button><button data-mact="rename">Rename</button></div>
 <div class="mact">Selected cards: <button data-mact="toboard" title="Into the active milestone">Restore to board</button><select id="mto"><option value="">Move to …</option>${B.milestones.map(m=>`<option value="${esc(m)}">${esc(m)}${m===B.current?' (active)':''}</option>`).join('')}<option value="-">Unplanned</option></select></div></div>
 <div class="list tasks">${list.map(card).join('')||'<div class="mut" style="padding:8px">Empty.</div>'}</div></section>`}
-async function msAct(action,name){let value='';
+async function msAct(action,name,value=null){
   if(action==='steps'){$('#rf').elements.steps.value=B.release_steps;return $('#rd').showModal()}
   if(action==='toboard')return unarch(B.current);
-  if(action==='add'){name=prompt('New milestone (e.g. v1.1, "Beta", "Later"):');if(!name||!name.trim())return}
-  if(action==='rename'){value=prompt(`Rename milestone "${name}" to (its items move along):`,name);if(!value||!value.trim()||value.trim()===name)return}
-  if(action==='version'){value=prompt(`Version the project gets at the end of milestone "${name}" (empty = none):`,B.versions[name]||'');if(value===null)return}
+  if(action==='add'){name=prompt('New milestone (e.g. v1.1, "Beta", "Later"):');if(!name||!name.trim())return;value=prompt(`Target version at the end of "${name.trim()}" (empty = none):`,'')||''}
+  if(action==='rename'&&value===null){value=prompt(`Rename milestone "${name}" to (its items move along):`,name);if(!value||!value.trim()||value.trim()===name)return}
+  if(action==='version'&&value===null){value=prompt(`Version the project gets at the end of milestone "${name}" (empty = none):`,B.versions[name]||'');if(value===null)return}
   if(action==='release'){const n=items.filter(it=>msOf(it)===name&&OPEN(it)).length;
     if(!confirm(`Queue the task "Release ${B.versions[name]}" in milestone "${name}"?\nThe agents do it after the ${n} open item(s) of the milestone, using the release steps${B.release_steps?'':' (none recorded yet: Claude finds out and records them)'}.`))return}
   if(action==='activate'){const c=B.current,open=c?items.filter(it=>msOf(it)===c&&OPEN(it)).length:0,
@@ -2170,7 +2181,8 @@ async function msAct(action,name){let value='';
     if(!confirm(`Activate milestone "${name}"?\n`+(c?`\n• "${c}" is archived with ${fin} finished item(s), the finished unplanned ones included (see Archive).`+
       (open?`\n• Its ${open} open item(s) move to "${name}".`:''):'')+`\n• The items of "${name}" come onto the board; its inbox items go to To process.`))return}
   if(action==='remove'){const n=items.filter(it=>msOf(it)===name).length;if(!confirm(`Remove milestone "${name}"?`+(n?` Its ${n} item(s) become unplanned.`:'')))return}
-  const j=await post(q('/api/milestones'),{action,name:name.trim(),value});arch.ms=null;if(!j)return;
+  const j=await post(q('/api/milestones'),{action,name:name.trim(),value:action==='add'?'':value??''});arch.ms=null;if(!j)return;
+  if(action==='add'&&value.trim())await post(q('/api/milestones'),{action:'version',name:name.trim(),value});
   if(action==='add')setPick('msel',name.trim());if(action==='rename')setPick(view==='arch'?'asel':'msel',value.trim());
   await pollBoards(true);if(j.id){await poll(true);openId=j.id;sel=new Set([j.id]);anchor=j.id;render()}}
 $('#rf').onsubmit=async e=>{e.preventDefault();if(await post(q('/api/milestones'),{action:'steps',value:e.target.elements.steps.value})){$('#rd').close();pollBoards(true)}};
@@ -2208,11 +2220,13 @@ function render(){
   $('#plugtabs').innerHTML=(B.plugins||[]).map(n=>{const d=(PLUG[B.id]||{})[n];return `<button class="ptab${view==='p:'+n?' on':''}" data-view="p:${esc(n)}" title="Plugin ${esc(n)} (plugins/${esc(n)}/ of the board folder)">${esc(d?d.title:n)}</button>`}).join('');
   if(view.startsWith('p:')){plugPage();bar();panel();lastDraw=Date.now();return}
   const af=$('#af'),keep=keepAf||af&&{ty:af.elements.type.value,p:af.elements.priority.value,t:af.elements.tt.value,focus:document.activeElement===af.elements.tt};keepAf=null;
+  const fa=document.activeElement,fk=fa?.classList.contains('mfield')&&{id:fa.id,v:fa.value,s:fa.selectionStart};
   $('#board').innerHTML=view==='manual'?manualCols():view==='ms'?msPage():view==='arch'?archPage():COLS.map(([st,name])=>{let all=inCol(st),shown=all,extra='';
     if(st==='done'){if(!doneAll)shown=all.filter(it=>Date.now()-when(it)<DONE_DAYS*864e5);
       extra=`<button data-act="all" title="Done shows the last ${DONE_DAYS} days">${doneAll?'recent':'all '+all.length}</button>`}
     return `<section class="col${folded.has(st)?' folded':''}" data-st="${st}"><h2 data-act="fold" title="Click to fold"><span>${name}</span><span>${extra} ${shown.length}</span></h2><div class="list">${shown.map(card).join('')}</div></section>`}).join('');
   document.querySelectorAll('.col').forEach(c=>c.lastChild.scrollTop=sc[key(c)]||0);
+  const fe=fk&&document.getElementById(fk.id);if(fe){fe.value=fk.v;fe.focus();fe.setSelectionRange(fk.s,fk.s)}
   const af2=$('#af');if(af2&&keep){af2.elements.type.value=keep.ty;af2.elements.priority.value=keep.p;af2.elements.tt.value=keep.t;if(keep.focus)af2.elements.tt.focus()}
   const nq=items.filter(i=>i.open_question).length;$('#qn').hidden=!nq;$('#qn').textContent=nq+' open question'+(nq>1?'s':'');
   bar();panel();lastDraw=Date.now()}
@@ -2480,23 +2494,30 @@ board.onclick=e=>{if(e.target.closest('form,select,input')||view.startsWith('p:'
     const i=order.indexOf(anchor),j=order.indexOf(id);order.slice(Math.min(i,j),Math.max(i,j)+1).forEach(x=>sel.add(x));return render()}
   if(e.ctrlKey||e.metaKey){sel.has(id)?sel.delete(id):sel.add(id);anchor=id;return render()}
   sel=new Set([id]);anchor=id;openId=id;render()};
-board.ondragstart=e=>{const c=e.target.closest('.card');if(!c)return;
+board.ondragstart=e=>{const c=e.target.closest('.card'),md=!c&&e.target.closest('.mnav .mi[draggable]');
+  if(md){msDrag=md.dataset.ms;e.dataTransfer.setData('text/plain',msDrag);e.dataTransfer.effectAllowed='move';dragging=true;return}
+  if(!c)return;
   if(!sel.has(c.dataset.id)){sel=new Set([c.dataset.id]);anchor=c.dataset.id;document.querySelectorAll('.card.sel').forEach(x=>x.classList.remove('sel'));c.classList.add('sel')}
   e.dataTransfer.setData('text/plain',[...sel].join(','));e.dataTransfer.effectAllowed='move';dragging=true;bar()};
-function dropAt(e){if(!dragging)return null;const mi=e.target.closest('.mi');if(mi)return{el:mi,go:()=>setMilestone(mi.dataset.ms)};
+function dropAt(e){if(!dragging)return null;
+  if(msDrag!==null){const t=e.target.closest('.mnav .mi');if(!t||t.dataset.ms===msDrag)return null;  // a milestone takes the dropped-on one's place
+    const o=B.milestones,i=o.indexOf(msDrag),j=t.dataset.ms?o.indexOf(t.dataset.ms):o.length;
+    return{el:t,go:()=>msAct('before',msDrag,j>i?o[j+1]||'':o[j])}}const mi=e.target.closest('.mi');if(mi)return{el:mi,go:()=>setMilestone(mi.dataset.ms)};
   const mc=view==='ms'&&e.target.closest('.mcols .col');if(mc){const c=e.target.closest('.card');return{el:c||mc,go:()=>msDrop(mc.dataset.st,c&&c.dataset.id)}}
   const col=e.target.closest('.col[data-st]');return col&&{el:col,go:()=>moveTo(col.dataset.st)}}
 board.ondragover=e=>{const t=dropAt(e);if(!t)return;e.preventDefault();
   document.querySelectorAll('.over').forEach(x=>x!==t.el&&x.classList.remove('over'));t.el.classList.add('over')};
-board.ondrop=e=>{const t=dropAt(e);if(!t)return;e.preventDefault();dragging=false;t.go()};
-board.onchange=e=>{if(e.target.id!=='mto'||!e.target.value)return;
+board.ondrop=e=>{const t=dropAt(e);if(!t)return;e.preventDefault();t.go();dragging=false;msDrag=null};
+board.onchange=e=>{const mf=e.target.closest('.mfield');if(mf){const m=mf.closest('[data-ms]').dataset.ms,v=mf.value.trim();
+    if(mf.id==='mvr')return msAct('version',m,v);if(!v||v===m){mf.value=m;return}return msAct('rename',m,v)}
+  if(e.target.id!=='mto'||!e.target.value)return;
   if(!sel.size){e.target.value='';return alert('Select cards first (click, Ctrl/Shift+click).')}unarch(e.target.value==='-'?'':e.target.value)};
 board.onsubmit=async e=>{if(e.target.id!=='af')return;e.preventDefault();const f=e.target.elements,t=f.tt.value.trim();if(!t)return;
   const j=await post(q('/api/create'),{type:f.type.value,priority:f.priority.value,title:t,project:[PROJ[0]],
     milestone:e.target.closest('[data-ms]').dataset.ms,queue:true,description:''});
   if(!j)return;keepAf={ty:f.type.value,p:f.priority.value,t:'',focus:true};  // new tasks go to the end of the order
   await post(q('/api/order'),{ids:[...[...document.querySelectorAll('.mcols .card')].map(c=>c.dataset.id),j.id]});poll(true)};
-board.ondragend=()=>{dragging=false;render()};
+board.ondragend=()=>{dragging=false;msDrag=null;render()};
 pollBoards();setInterval(pollBoards,3000);setInterval(poll,3000);
 </script></body></html>"""
 
