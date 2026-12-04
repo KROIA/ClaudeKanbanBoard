@@ -236,7 +236,8 @@ Statuses: inbox (found, not approved) -> queued (user approved, agents may work 
    from the board, which queues a "Release <version>" task with the steps: do it last in its milestone. If
    it says no steps are recorded, find out how the project sets its version and record the steps afterwards.
    When the user tells you how releases work (or asks you to write it down), record it with release_steps
-   (CLI: release-steps --set -), {version} as the placeholder. activate_milestone only on the user's request.
+   (CLI: release-steps --set -), {version} as the placeholder. activate_milestone, edit_milestone
+   (add, rename, version, reorder, remove, restore, release) and order_items only on the user's request.
 9. The user watches the board in the browser (one server for all projects, http://127.0.0.1:8740). When they
    want to see it, or it doesn't seem to run, call open_board (CLI: open): it starts the server if needed.
 10. Attach logs, screenshots and other files to an item with attach_file (CLI: attach); get_item lists an
@@ -261,7 +262,7 @@ connects Claude. Until then you can read the items (`items/<ID>.md`), but don't 
 
 Kanban board "{name}" ({root}). The user watches it in the browser; agents use the MCP tools
 (`list_items`, `get_item`, `add_item`, `update_item`, `add_log`, `attach_file`, `list_milestones`,
-`release_steps`, `activate_milestone`, `open_board`) or the CLI:
+`release_steps`, `activate_milestone`, `edit_milestone`, `order_items`, `open_board`) or the CLI:
 
 ```bash
 python "{cli}" {sel} list [--status review waiting] [--questions] [--project all]
@@ -1294,7 +1295,9 @@ def open_board(root, port=PORT, browser=True):
 
 # ---------------------------------------------------------------- agent CLI
 
-CLI = ("list", "show", "add", "set", "log", "milestones", "release-steps", "open", "activate", "attach", "join")
+CLI = ("list", "show", "add", "set", "log", "milestones", "milestone", "order", "release-steps", "open", "activate",
+       "attach", "join")
+MS_ACTIONS = ("add", "rename", "version", "before", "remove", "restore", "release")
 SETUP_HELP = "manual items: the environment to check it in, e.g. 'windows chrome', 'staging' (the board groups by it)"
 
 
@@ -1356,6 +1359,15 @@ def cli(argv, items=None):
                        "the old one; its open items move to NAME)")
     p.add_argument("name")
     p.add_argument("--user-request", required=True, help="the user's words asking for it")
+    p = sub.add_parser("milestone", help="only on the user's request: add NAME [VERSION] | rename NAME NEW | version "
+                       "NAME VERSION ('' = none) | before NAME OTHER ('' = to the end) | remove NAME (items become "
+                       "unplanned) | restore NAME (archived back into the plan) | release NAME (queue its release task)")
+    p.add_argument("action", choices=MS_ACTIONS)
+    p.add_argument("name")
+    p.add_argument("value", nargs="?", default="")
+    p.add_argument("--user-request", required=True, help="the user's words asking for it")
+    p = sub.add_parser("order", help="only on the user's request: the order of a milestone's items, top = first")
+    p.add_argument("ids", nargs="+")
     p = sub.add_parser("log", help="append a log line, e.g. 'ANSWER: ...'")
     p.add_argument("id")
     p.add_argument("text")
@@ -1368,7 +1380,7 @@ def cli(argv, items=None):
     p.add_argument("--color", help="#rrggbb (default: automatic; '' resets)")
     p.add_argument("--project-dir", default=os.environ.get("CLAUDE_PROJECT_DIR") or ".", help="default: this project")
     p.add_argument("--no-wire", action="store_true", help="only add the prefix / set the color")
-    for name in ("add", "set", "log", "activate", "attach"):
+    for name in ("add", "set", "log", "activate", "milestone", "attach"):
         sub.choices[name].add_argument("--as", dest="author", default="agent", help="your name in the log (default agent)")
     a = ap.parse_args(argv)
     try:
@@ -1432,6 +1444,9 @@ def cli(argv, items=None):
                   f"; wrote {wire_project(a.project_dir, items.parent, a.prefix)} and CLAUDE.md there "
                   "(restart Claude Code in that project to load the MCP server)"))
             return 0
+        if a.cmd == "order":
+            print(f"{len(order(a.ids, items)['moved'])} item(s) reordered")
+            return 0
         author_ok(a.author)
         if a.cmd == "attach":
             for f in map(Path, a.files):
@@ -1446,6 +1461,15 @@ def cli(argv, items=None):
                 raise ValueError("--user-request: the user's words asking for it")
             milestones(items.parent, "activate", a.name, a.user_request.strip(), a.author)
             print(f"{a.name} is the active milestone")
+            return 0
+        if a.cmd == "milestone":
+            if not a.user_request.strip():
+                raise ValueError("--user-request: the user's words asking for it")
+            r = milestones(items.parent, "add" if a.action == "add" else a.action, a.name,
+                           "" if a.action == "add" else a.value, a.author)
+            if a.action == "add" and a.value.strip():
+                milestones(items.parent, "version", a.name, a.value, a.author)
+            print(f"queued {r['id']}" if a.action == "release" else "ok")
             return 0
         if a.cmd == "add":
             if a.type == "manual" and not a.setup.strip():
@@ -1536,6 +1560,17 @@ def mcp_tools():
             "to the new one and queues the new one's inbox items.",
          "inputSchema": {"type": "object", "properties": {"name": s(), "user_request": s(
              description="the user's words asking for it"), **au}, "required": ["name", "user_request"]}},
+        {"name": "edit_milestone", "description": "Only when the user asks: plan milestones. add (value = its "
+            "target version, optional) | rename (value = new name, its items move along) | version (value = the version, "
+            "'' = none) | before (value = the milestone to move it in front of, '' = to the end; the active one stays on "
+            "top) | remove (its items become unplanned) | restore (an archived one back into the plan) | release (queue "
+            "its release task). Activating is activate_milestone.",
+         "inputSchema": {"type": "object", "properties": {"action": s(enum=list(MS_ACTIONS)), "name": s(), "value": s(),
+             "user_request": s(description="the user's words asking for it"), **au},
+             "required": ["action", "name", "user_request"]}},
+        {"name": "order_items", "description": "Only when the user asks: set the order of a milestone's items "
+            "(top = done first). Give the ids in the new order; ids left out keep their rank.",
+         "inputSchema": {"type": "object", "properties": {"ids": {"type": "array", "items": s()}}, "required": ["ids"]}},
         {"name": "open_board", "description": "Show this board to the user: starts the board server if it isn't "
             "running, adds this project's tab, opens the browser if no board tab is open.",
          "inputSchema": {"type": "object", "properties": {"browser": {"type": "boolean", "description": "default true"}}}},
@@ -1566,6 +1601,10 @@ def tool_argv(name, a, author):
         return ["milestones"]
     if name == "activate_milestone":
         return ["activate", *opts("user_request"), *au, "--", a["name"]]
+    if name == "edit_milestone":
+        return ["milestone", *opts("user_request"), *au, "--", a["action"], a["name"], a.get("value", "")]
+    if name == "order_items":
+        return ["order", "--", *a["ids"]]
     if name == "open_board":
         return ["open", *([] if a.get("browser", True) else ["--no-browser"])]
     if name == "release_steps":
@@ -1785,9 +1824,18 @@ def cli_selftest():
         assert milestones(root, "before", "v3", "v1")["milestones"] == ["v1", "v3", "v2"]  # the active one stays on top
         assert milestones(root, "before", "v3", "v2")["milestones"] == ["v1", "v3", "v2"]
         assert milestones(root, "remove", "v3")["milestones"] == ["v1", "v2"]
+        # the same through the agent CLI (MCP edit_milestone / order_items)
+        assert run("milestone", "add", "v4", "4.0", "--as", "claude")[0] == 2  # argparse: --user-request missing
+        assert run("milestone", "add", "v4", "4.0", "--user-request", "plan v4") == (0, "ok")
+        assert info(root)["milestones"] == ["v1", "v2", "v4"] and info(root)["versions"] == {"v4": "4.0"}
+        assert run("milestone", "before", "v4", "v2", "--user-request", "x") == (0, "ok")
+        assert run("milestone", "rename", "v4", "v5", "--user-request", "x") == (0, "ok")
+        assert info(root)["milestones"] == ["v1", "v5", "v2"] and info(root)["versions"] == {"v5": "4.0"}
+        assert run("milestone", "remove", "v5", "--user-request", "x") == (0, "ok") and info(root)["milestones"] == ["v1", "v2"]
         assert run("set", "BS-1", "--milestone", "v1") == (0, "BS-1 ok") and parse(d / "BS-1.md")[0]["milestone"] == "v1"
         assert run("add", "task", "low", "Later", "--milestone", "v2") == (0, "SM-2")
         assert parse(d / "SM-2.md")[0]["milestone"] == "v2"
+        assert run("order", "SM-2", "BS-1") == (0, "2 item(s) reordered") and parse(d / "BS-1.md")[0]["rank"] == "2"
         assert run("list", "--milestone", "current") == (0, "BS-1      review   high     Zoom  @v1")
         assert "SM-2" not in run("list")[1] and "SM-2" in run("list", "--milestone", "all")[1]  # planned: waits
         assert run("list", "--milestone", "v2")[1].startswith("SM-2")
@@ -1819,7 +1867,7 @@ def cli_selftest():
             mcp(io.StringIO("".join(json.dumps(r) + "\n" for r in reqs)), out, "tester")
             res = {m["id"]: m for m in map(json.loads, out.getvalue().decode().splitlines())}
             assert sorted(res) == [1, 2, 3, 4, 5, 6] and res[1]["result"]["capabilities"] == {"tools": {}}
-            assert len(res[2]["result"]["tools"]) == 10 and res[6]["error"]["code"] == -32601
+            assert len(res[2]["result"]["tools"]) == 12 and res[6]["error"]["code"] == -32601
             assert res[3]["result"] == {"content": [{"type": "text", "text": "SM-3"}], "isError": False}, res[3]
             assert res[4]["result"]["isError"] and "user-request" in res[4]["result"]["content"][0]["text"]
             assert res[5]["result"]["content"][0]["text"].endswith("-starts with dash  @v1\nSM-2      inbox    low      Later")

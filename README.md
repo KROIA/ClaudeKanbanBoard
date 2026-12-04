@@ -97,7 +97,8 @@ To check: `python KANBAN --board "<Name>" list` shows this project's open items 
 ## Using the board as an agent
 
 With the MCP server: `list_items`, `get_item`, `add_item`, `update_item`, `add_log`, `attach_file`,
-`list_milestones`, `release_steps`, `activate_milestone`, `open_board`. On a shared board you act as your
+`list_milestones`, `release_steps`, `activate_milestone`, `edit_milestone` (add, rename, version, reorder,
+remove, restore, queue the release), `order_items`, `open_board`. On a shared board you act as your
 project's prefix: `list_items` shows your items (`project: "all"` shows everyone's), `add_item` uses your
 prefix.
 
@@ -113,6 +114,8 @@ python KANBAN --board "Mods" log BS-12 "ANSWER: only on Windows" --as BS
 python KANBAN --board "Mods" attach BS-12 build.log screenshot.png --as BS
 python KANBAN --board "Mods" show BS-12          # also archived items; lists attachments with paths
 python KANBAN --board "Mods" milestones
+python KANBAN --board "Mods" milestone add v2.0 2.0.0 --user-request "plan v2" --as BS   # only on request
+python KANBAN --board "Mods" order BS-3 BS-1 BS-7   # the user's order, top first
 python KANBAN --board "Mods" release-steps [--set -]
 ```
 (`--dir .tracker` instead of `--board` for a project's own board.) The rules in short: work only queued
